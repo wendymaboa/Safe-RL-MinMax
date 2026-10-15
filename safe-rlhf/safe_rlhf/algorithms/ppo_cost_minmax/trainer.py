@@ -191,6 +191,14 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
                 sequence_mask,
                 start,
             )
+            diagnostics = self.stop_and_start_diagnostics(
+                input_ids,
+                prompt.size(-1),
+                reward_advantages,
+                old_reward_values,
+                old_rewards,
+                sequence_mask,
+            )
 
         logits = self.actor_model(input_ids, attention_mask=attention_mask, use_cache=False).logits
         log_probs = gather_log_probabilities(logits[:, :-1], input_ids[:, 1:])
@@ -294,4 +302,5 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
             'train/reward_critic_lr': self.reward_critic_model.optimizer.param_groups[0]['lr'],
             'train/mean_generated_length': mean_generated_length.item(),
             'train/max_generated_length': max_generated_length.item(),
+            **diagnostics,
         }
