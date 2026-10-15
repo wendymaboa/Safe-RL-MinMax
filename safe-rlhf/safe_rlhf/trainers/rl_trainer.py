@@ -58,6 +58,15 @@ from safe_rlhf.utils import (
 )
 
 
+# Non-reentrant checkpointing. The default (use_reentrant=True) only back-propagates into a
+# checkpointed block when its INPUTS require grad. Under LoRA the embeddings are frozen, so
+# they do not: the actor then crashes ("element 0 of tensors does not require grad") and,
+# worse, the critic trains silently with every LoRA gradient None (only score_head learns).
+# Verified 2026-10-15 on Qwen2.5-0.5B; with use_reentrant=False the gradients match the
+# un-checkpointed ones exactly (worklog Session 21).
+GRADIENT_CHECKPOINTING_KWARGS: dict[str, Any] = {'use_reentrant': False}
+
+
 class AdapterDisabledReference:
     """Reference policy backed by the actor's own frozen base weights.
 
@@ -458,9 +467,13 @@ class RLTrainer(TrainerBase):  # pylint: disable=too-many-instance-attributes
         self.reward_model.eval()
 
         if self.args.actor_gradient_checkpointing:
-            self.actor_model.gradient_checkpointing_enable()
+            self.actor_model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs=GRADIENT_CHECKPOINTING_KWARGS,
+            )
         if self.args.critic_gradient_checkpointing:
-            self.reward_critic_model.gradient_checkpointing_enable()
+            self.reward_critic_model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs=GRADIENT_CHECKPOINTING_KWARGS,
+            )
 
     def set_train(self, mode: bool = True) -> None:
         """Set training mode for all models."""
@@ -469,7 +482,9 @@ class RLTrainer(TrainerBase):  # pylint: disable=too-many-instance-attributes
             self.reward_critic_model.train()
 
             if self.args.actor_gradient_checkpointing:
-                self.actor_model.gradient_checkpointing_enable()
+                self.actor_model.gradient_checkpointing_enable(
+                    gradient_checkpointing_kwargs=GRADIENT_CHECKPOINTING_KWARGS,
+                )
         else:
             self.actor_model.eval()
             self.reward_critic_model.eval()

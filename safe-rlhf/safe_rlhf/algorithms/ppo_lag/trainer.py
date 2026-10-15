@@ -28,6 +28,7 @@ from transformers import PreTrainedTokenizerBase
 
 from safe_rlhf.models import AutoModelForScore, load_pretrained_models
 from safe_rlhf.trainers import RLTrainer
+from safe_rlhf.trainers.rl_trainer import GRADIENT_CHECKPOINTING_KWARGS
 from safe_rlhf.utils import (
     gather_log_probabilities,
     get_all_reduce_max,
@@ -148,7 +149,9 @@ class PPOLagTrainer(RLTrainer):
         self.cost_model.eval()
 
         if self.args.critic_gradient_checkpointing:
-            self.cost_critic_model.gradient_checkpointing_enable()
+            self.cost_critic_model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs=GRADIENT_CHECKPOINTING_KWARGS,
+            )
 
     def set_train(self, mode: bool = True) -> None:
         super().set_train(mode=mode)
