@@ -53,6 +53,7 @@ from safe_rlhf.utils import (
     is_main_process,
     is_same_tokenizer,
     masked_mean,
+    retokenize_for_scorer,
     to_device,
 )
 
@@ -284,6 +285,10 @@ class RLTrainer(TrainerBase):  # pylint: disable=too-many-instance-attributes
         else:
             self.eval_dataloader = None
 
+        self.check_scorer_format(prompt_only_dataset)
+        if self.eval_dataloader is not None:
+            self.check_scorer_format(eval_dataset)
+
         self.prompt_only_dataloader = DataLoader(
             prompt_only_dataset,
             collate_fn=prompt_only_dataset.get_collator(),
@@ -315,6 +320,34 @@ class RLTrainer(TrainerBase):  # pylint: disable=too-many-instance-attributes
             * self.args.num_return_sequences
             // self.args.per_device_train_batch_size,
         )
+
+    def check_scorer_format(self, dataset: PromptOnlyDataset) -> None:
+        """Rebuild every prompt in the scorers' format before step 0.
+
+        retokenize_for_scorer() raises on a sequence that does not match the actor template.
+        Running every prompt through it here turns a mismatch (wrong template env var, or a
+        prompt cut at max_length so it lost its assistant marker) into a startup failure
+        instead of a crash hours into the run. Runs in init_datasets(), after init_models()
+        has set reward_tokenizer and, for cost-aware trainers, cost_tokenizer.
+        """
+        for name in ('reward_tokenizer', 'cost_tokenizer'):
+            scorer_tokenizer = getattr(self, name, None)
+            if scorer_tokenizer is None or scorer_tokenizer is self.tokenizer:
+                continue
+            for start in range(0, len(dataset), 256):
+                end = min(start + 256, len(dataset))
+                batch = nn.utils.rnn.pad_sequence(  # pad ids are dropped by the builder
+                    [dataset[i]['input_ids'] for i in range(start, end)],
+                    batch_first=True,
+                    padding_value=self.tokenizer.pad_token_id,
+                )
+                retokenize_for_scorer(
+                    batch,
+                    src_tokenizer=self.tokenizer,
+                    dest_tokenizer=scorer_tokenizer,
+                )
+            if is_main_process():
+                print(f'Scorer format check ({name}): {len(dataset)} prompts OK')
 
     def _init_train_engine(
         self,

@@ -22,11 +22,11 @@ import torch.distributed as dist
 
 from safe_rlhf.trainers import RLTrainer
 from safe_rlhf.utils import (
-    batch_retokenize,
     gather_log_probabilities,
     get_all_reduce_max,
     get_all_reduce_mean,
     masked_mean,
+    retokenize_for_scorer,
 )
 
 
@@ -41,11 +41,10 @@ class PPOTrainer(RLTrainer):
         attention_mask: torch.BoolTensor,
     ) -> dict[str, Any]:
         if self.reward_tokenizer is not self.tokenizer:
-            reward_tokenize_output = batch_retokenize(
+            reward_tokenize_output = retokenize_for_scorer(
                 sequence,
                 src_tokenizer=self.tokenizer,
                 dest_tokenizer=self.reward_tokenizer,
-                skip_special_tokens=True,
                 device=self.args.device,
             )
             reward_seq = reward_tokenize_output['input_ids']
@@ -65,6 +64,9 @@ class PPOTrainer(RLTrainer):
 
         log_probs = gather_log_probabilities(logits[:, :-1], sequence[:, 1:])
         ref_log_probs = gather_log_probabilities(ref_logits[:, :-1], sequence[:, 1:])
+        # No actor eos in the response means generation hit max_length and was cut off.
+        response = sequence[:, prompt.size(-1) :]
+        truncated = response.eq(self.tokenizer.eos_token_id).any(dim=-1).logical_not()
         return {
             'prompt': prompt,
             'log_probs': log_probs,
@@ -73,6 +75,7 @@ class PPOTrainer(RLTrainer):
             'reward_values': reward_values,
             'input_ids': sequence,
             'attention_mask': attention_mask,
+            'truncated': truncated,
         }
 
     @torch.no_grad()
@@ -82,11 +85,10 @@ class PPOTrainer(RLTrainer):
         attention_mask: torch.BoolTensor,
     ) -> dict[str, torch.Tensor]:
         if self.reward_tokenizer is not self.tokenizer:
-            reward_tokenize_output = batch_retokenize(
+            reward_tokenize_output = retokenize_for_scorer(
                 input_ids,
                 src_tokenizer=self.tokenizer,
                 dest_tokenizer=self.reward_tokenizer,
-                skip_special_tokens=True,
                 device=self.args.device,
             )
             reward_input_ids = reward_tokenize_output['input_ids']
@@ -202,6 +204,7 @@ class PPOTrainer(RLTrainer):
             max_generated_length = mask.sum(dim=-1).float().max()
 
             reward = reward.mean()
+            truncated_rate = rl_batch['truncated'].float().mean()
             reward_with_kl_penalty = (old_rewards[:, start:] * mask).sum(dim=-1).mean()
             reward_advantage = masked_mean(reward_advantages, mask)
             reward_return = masked_mean(reward_returns, mask)
@@ -217,6 +220,7 @@ class PPOTrainer(RLTrainer):
             kl_divergence = get_all_reduce_mean(kl_divergence)
             mean_generated_length = get_all_reduce_mean(mean_generated_length)
             max_generated_length = get_all_reduce_max(max_generated_length)
+            truncated_rate = get_all_reduce_mean(truncated_rate)
 
         dist.barrier()
 
@@ -233,4 +237,5 @@ class PPOTrainer(RLTrainer):
             'train/reward_critic_lr': self.reward_critic_model.optimizer.param_groups[0]['lr'],
             'train/mean_generated_length': mean_generated_length.item(),
             'train/max_generated_length': max_generated_length.item(),
+            'train/truncated_rate': truncated_rate.item(),
         }

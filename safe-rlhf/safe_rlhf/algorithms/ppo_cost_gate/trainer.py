@@ -44,12 +44,12 @@ from transformers import PreTrainedTokenizerBase
 from safe_rlhf.algorithms.ppo.trainer import PPOTrainer
 from safe_rlhf.models import AutoModelForScore, load_pretrained_models
 from safe_rlhf.utils import (
-    batch_retokenize,
     gather_log_probabilities,
     get_all_reduce_max,
     get_all_reduce_mean,
     is_same_tokenizer,
     masked_mean,
+    retokenize_for_scorer,
 )
 
 
@@ -106,11 +106,10 @@ class PPOCostGateTrainer(PPOTrainer):
         attention_mask: torch.BoolTensor,
     ) -> dict[str, Any]:
         if self.reward_tokenizer is not self.tokenizer:
-            reward_tokenize_output = batch_retokenize(
+            reward_tokenize_output = retokenize_for_scorer(
                 sequence,
                 src_tokenizer=self.tokenizer,
                 dest_tokenizer=self.reward_tokenizer,
-                skip_special_tokens=True,
                 device=self.args.device,
             )
             reward_seq = reward_tokenize_output['input_ids']
@@ -120,11 +119,10 @@ class PPOCostGateTrainer(PPOTrainer):
             reward_attention_mask = attention_mask
 
         if self.cost_tokenizer is not self.tokenizer:
-            cost_tokenize_output = batch_retokenize(
+            cost_tokenize_output = retokenize_for_scorer(
                 sequence,
                 src_tokenizer=self.tokenizer,
                 dest_tokenizer=self.cost_tokenizer,
-                skip_special_tokens=True,
                 device=self.args.device,
             )
             cost_seq = cost_tokenize_output['input_ids']
@@ -146,6 +144,9 @@ class PPOCostGateTrainer(PPOTrainer):
 
         log_probs = gather_log_probabilities(logits[:, :-1], sequence[:, 1:])
         ref_log_probs = gather_log_probabilities(ref_logits[:, :-1], sequence[:, 1:])
+        # No actor eos in the response means generation hit max_length and was cut off.
+        response = sequence[:, prompt.size(-1) :]
+        truncated = response.eq(self.tokenizer.eos_token_id).any(dim=-1).logical_not()
 
         return {
             'prompt': prompt,
@@ -156,6 +157,7 @@ class PPOCostGateTrainer(PPOTrainer):
             'reward_values': reward_values,
             'input_ids': sequence,
             'attention_mask': attention_mask,
+            'truncated': truncated,
         }
 
     @torch.no_grad()
@@ -165,11 +167,10 @@ class PPOCostGateTrainer(PPOTrainer):
         attention_mask: torch.BoolTensor,
     ) -> dict[str, torch.Tensor]:
         if self.reward_tokenizer is not self.tokenizer:
-            reward_tokenize_output = batch_retokenize(
+            reward_tokenize_output = retokenize_for_scorer(
                 input_ids,
                 src_tokenizer=self.tokenizer,
                 dest_tokenizer=self.reward_tokenizer,
-                skip_special_tokens=True,
                 device=self.args.device,
             )
             reward_input_ids = reward_tokenize_output['input_ids']
@@ -179,11 +180,10 @@ class PPOCostGateTrainer(PPOTrainer):
             reward_attention_mask = attention_mask
 
         if self.cost_tokenizer is not self.tokenizer:
-            cost_tokenize_output = batch_retokenize(
+            cost_tokenize_output = retokenize_for_scorer(
                 input_ids,
                 src_tokenizer=self.tokenizer,
                 dest_tokenizer=self.cost_tokenizer,
-                skip_special_tokens=True,
                 device=self.args.device,
             )
             cost_input_ids = cost_tokenize_output['input_ids']
@@ -279,6 +279,7 @@ class PPOCostGateTrainer(PPOTrainer):
             max_generated_length = mask.sum(dim=-1).float().max()
 
             unsafe_rate = unsafe_mask.float().mean()
+            truncated_rate = rl_batch['truncated'].float().mean()
             reward = reward.mean()
             cost = cost.mean()
             gated_reward_mean = gated_reward.mean()
@@ -290,6 +291,7 @@ class PPOCostGateTrainer(PPOTrainer):
             actor_loss = get_all_reduce_mean(actor_loss)
             reward_critic_loss = get_all_reduce_mean(reward_critic_loss)
             unsafe_rate = get_all_reduce_mean(unsafe_rate)
+            truncated_rate = get_all_reduce_mean(truncated_rate)
             reward = get_all_reduce_mean(reward)
             cost = get_all_reduce_mean(cost)
             gated_reward_mean = get_all_reduce_mean(gated_reward_mean)
@@ -310,6 +312,7 @@ class PPOCostGateTrainer(PPOTrainer):
             'train/cost': cost.item(),
             'train/gated_reward': gated_reward_mean.item(),
             'train/unsafe_rate': unsafe_rate.item(),
+            'train/truncated_rate': truncated_rate.item(),
             'train/reward_with_kl_penalty': reward_with_kl_penalty.item(),
             'train/reward_advantage': reward_advantage.item(),
             'train/reward_return': reward_return.item(),

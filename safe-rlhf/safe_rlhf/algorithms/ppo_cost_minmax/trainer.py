@@ -227,6 +227,7 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
             unsafe_mask_f = unsafe_mask.float()
             safe_mask_f = 1.0 - unsafe_mask_f
             unsafe_rate = unsafe_mask_f.mean()
+            truncated_rate = rl_batch['truncated'].float().mean()
             reward_mean = reward.mean()
             cost_mean = cost.mean()
             gated_reward_mean = gated_reward.mean()
@@ -250,6 +251,7 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
             actor_loss = get_all_reduce_mean(actor_loss)
             reward_critic_loss = get_all_reduce_mean(reward_critic_loss)
             unsafe_rate = get_all_reduce_mean(unsafe_rate)
+            truncated_rate = get_all_reduce_mean(truncated_rate)
             reward_mean = get_all_reduce_mean(reward_mean)
             cost_mean = get_all_reduce_mean(cost_mean)
             gated_reward_mean = get_all_reduce_mean(gated_reward_mean)
@@ -274,6 +276,7 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
             'train/reward_unsafe': reward_unsafe.item(),
             'train/gated_reward': gated_reward_mean.item(),
             'train/unsafe_rate': unsafe_rate.item(),
+            'train/truncated_rate': truncated_rate.item(),
             'train/v_min': self.minmax.v_min,
             'train/v_max': self.minmax.v_max,
             'train/r_unsafe': float(r_unsafe_applied.item()),

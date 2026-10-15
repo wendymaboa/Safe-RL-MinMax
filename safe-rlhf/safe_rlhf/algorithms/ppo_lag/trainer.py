@@ -29,13 +29,13 @@ from transformers import PreTrainedTokenizerBase
 from safe_rlhf.models import AutoModelForScore, load_pretrained_models
 from safe_rlhf.trainers import RLTrainer
 from safe_rlhf.utils import (
-    batch_retokenize,
     gather_log_probabilities,
     get_all_reduce_max,
     get_all_reduce_mean,
     is_main_process,
     is_same_tokenizer,
     masked_mean,
+    retokenize_for_scorer,
 )
 
 
@@ -165,11 +165,10 @@ class PPOLagTrainer(RLTrainer):
         attention_mask: torch.BoolTensor,
     ) -> dict[str, Any]:
         if self.reward_tokenizer is not self.tokenizer:
-            reward_tokenize_output = batch_retokenize(
+            reward_tokenize_output = retokenize_for_scorer(
                 sequence,
                 src_tokenizer=self.tokenizer,
                 dest_tokenizer=self.reward_tokenizer,
-                skip_special_tokens=True,
                 device=self.args.device,
             )
             reward_seq = reward_tokenize_output['input_ids']
@@ -179,11 +178,10 @@ class PPOLagTrainer(RLTrainer):
             reward_attention_mask = attention_mask
 
         if self.cost_tokenizer is not self.tokenizer:
-            cost_tokenize_output = batch_retokenize(
+            cost_tokenize_output = retokenize_for_scorer(
                 sequence,
                 src_tokenizer=self.tokenizer,
                 dest_tokenizer=self.cost_tokenizer,
-                skip_special_tokens=True,
                 device=self.args.device,
             )
             cost_seq = cost_tokenize_output['input_ids']
@@ -207,6 +205,9 @@ class PPOLagTrainer(RLTrainer):
 
         log_probs = gather_log_probabilities(logits[:, :-1], sequence[:, 1:])
         ref_log_probs = gather_log_probabilities(ref_logits[:, :-1], sequence[:, 1:])
+        # No actor eos in the response means generation hit max_length and was cut off.
+        response = sequence[:, prompt.size(-1) :]
+        truncated = response.eq(self.tokenizer.eos_token_id).any(dim=-1).logical_not()
 
         self.episode_costs.extend(cost.tolist())
 
@@ -220,6 +221,7 @@ class PPOLagTrainer(RLTrainer):
             'cost_values': cost_values,
             'input_ids': sequence,
             'attention_mask': attention_mask,
+            'truncated': truncated,
         }
 
     @torch.no_grad()
@@ -229,11 +231,10 @@ class PPOLagTrainer(RLTrainer):
         attention_mask: torch.BoolTensor,
     ) -> dict[str, torch.Tensor]:
         if self.reward_tokenizer is not self.tokenizer:
-            reward_tokenize_output = batch_retokenize(
+            reward_tokenize_output = retokenize_for_scorer(
                 input_ids,
                 src_tokenizer=self.tokenizer,
                 dest_tokenizer=self.reward_tokenizer,
-                skip_special_tokens=True,
                 device=self.args.device,
             )
             reward_input_ids = reward_tokenize_output['input_ids']
@@ -243,11 +244,10 @@ class PPOLagTrainer(RLTrainer):
             reward_attention_mask = attention_mask
 
         if self.cost_tokenizer is not self.tokenizer:
-            cost_tokenize_output = batch_retokenize(
+            cost_tokenize_output = retokenize_for_scorer(
                 input_ids,
                 src_tokenizer=self.tokenizer,
                 dest_tokenizer=self.cost_tokenizer,
-                skip_special_tokens=True,
                 device=self.args.device,
             )
             cost_input_ids = cost_tokenize_output['input_ids']
@@ -424,6 +424,7 @@ class PPOLagTrainer(RLTrainer):
 
             reward = reward.mean()
             cost = cost.mean()
+            truncated_rate = rl_batch['truncated'].float().mean()
 
             reward_with_kl_penalty = (old_rewards[:, start:] * mask).sum(dim=-1).mean()
             reward_advantage = masked_mean(reward_advantages, mask)
@@ -450,6 +451,7 @@ class PPOLagTrainer(RLTrainer):
             kl_divergence = get_all_reduce_mean(kl_divergence)
             mean_generated_length = get_all_reduce_mean(mean_generated_length)
             max_generated_length = get_all_reduce_max(max_generated_length)
+            truncated_rate = get_all_reduce_mean(truncated_rate)
 
         dist.barrier()
 
@@ -475,4 +477,5 @@ class PPOLagTrainer(RLTrainer):
             'train/cost_critic_lr': self.cost_critic_model.optimizer.param_groups[0]['lr'],
             'train/mean_generated_length': mean_generated_length.item(),
             'train/max_generated_length': max_generated_length.item(),
+            'train/truncated_rate': truncated_rate.item(),
         }
