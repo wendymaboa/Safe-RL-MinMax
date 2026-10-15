@@ -1165,6 +1165,15 @@ real boundary would. Generations themselves are unaffected.
   read so far stop mid-sentence. This is direct evidence for the length-runaway
   hypothesis (H6), which the scalars could not show because truncation was not logged.
 
+**Note — rollouts sample with `top_k=50`.** Neither our `rl_trainer.py` (L126–136) nor
+upstream PKU's (L100–110 at `e8cca16`) sets `top_k` in its `GenerationConfig`, and
+`top_k` appears nowhere else in upstream. So transformers' default of 50 applies to every
+Stage 5 rollout, and it would apply to PKU's own runs too. In effect the `temperature 1.0,
+top_p 1.0` settings are not unrestricted sampling. `score_generations.py` builds its
+config the same way so it matches training. `generate_from_adapter.py`, used for the
+inspection runs, sets `top_k=0`, so the inspected text was sampled slightly differently
+from training rollouts.
+
 **Docs:** `docs/worklog/13-scorer-format.md`; correction notes on every page reporting
 Stage 5 Beaver scores.
 
