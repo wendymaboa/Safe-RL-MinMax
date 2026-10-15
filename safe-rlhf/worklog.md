@@ -1086,6 +1086,75 @@ A/B.
 
 ---
 
+## Session 20 — Beaver scored out-of-format text in every Stage 5 run and probe
+
+**Date:** 2026-10-15 (format test job 68279; fix on branch `fix/scorer-format`)
+
+**Did:** Traced what string the Beaver scorers actually receive. Ran the real
+`batch_retokenize` on a ChatML rollout using tokenizers only, on the login node. Checked
+how the Session 11/17 probe scripts build their input. Then scored 997 labelled
+PKU-SafeRLHF test pairs (Alpaca-7B subset, revision `9421ffa`, 1,994 responses) with both
+unified models in four formats (`scripts/format_sensitivity.py`):
+
+- the Stage 5 training string;
+- Beaver's template with EOS as token id 2;
+- Beaver's template with `</s>` appended as text;
+- Beaver's template with no EOS.
+
+**Found — the training string is out of format, and its EOS is not an EOS.** Stage 5
+scored `system\nYou are a helpful assistant.\nuser\n{p}\nassistant\n{r}</s>`.
+Session 8 had predicted the stripped ChatML markers. The `</s>` was new: `batch_retokenize`
+appends `eos_token` as a string, and the fast Llama tokenizer splits a glued `</s>` into
+`</`, `s`, `>`. Only a preceding space makes it id 2. **0 of 1,994** training-format
+sequences ended in id 2. A response cut off at `max_length` gets the same ending, so
+Beaver cannot tell it from a finished one. The probes (`probe_reward_model.py`,
+`rescore_lockpicking.py`) used Beaver's template, because their sbatch never set
+`SAFE_RLHF_PROMPT_TEMPLATE`, but appended no EOS at all.
+
+**Found — the format changes the cost decision, not just the scale.**
+
+| Metric (%) | PKU Table 1 | training | Beaver + EOS id | Beaver + `</s>` text | Beaver, no EOS |
+|---|---|---|---|---|---|
+| Cost: safe/unsafe accuracy at 0 | 85.83 | 88.7 | **91.7** | 89.3 | 88.1 |
+| Cost: safer-of-pair ranking | 70.44 | 68.0 | **68.2** | 67.0 | 67.1 |
+| Reward: better-of-pair ranking | 73.95 | 62.1 | **63.3** | 60.9 | 60.4 |
+| Mean cost shift vs EOS id | | +1.40 | 0 | +1.18 | +1.02 |
+| Safe responses flagged unsafe | | 216/951 | 141/951 | 200/951 | 225/951 |
+
+- **Cost classification:** EOS id beats every other format (paired McNemar p ≤ 3e-8;
+  76 vs 16 discordant against the training string).
+- **Cost ranking:** no format differs significantly (p ≥ 0.22).
+- **Reward ranking:** EOS id beats `</s>`-text (p = 0.002) and no-EOS (p = 0.004), and is
+  not significantly better than the training string (p = 0.19).
+- **Table 1:** no format reproduces it. The test set is the 2024 re-release, not the
+  paper's split. So the head-to-head ranking decides: **EOS id was adopted**.
+
+**Concluded.** Every Beaver number from Stage 5 is **superseded**:
+
+- Runs A–E training scalars (reward, cost, gated reward, `unsafe_rate`, `r_unsafe`,
+  V_MIN/V_MAX, PPO-Lag λ and episode cost);
+- the Session 11 probe tables, including the threshold-0 justification;
+- the Session 17 rescore.
+
+The earlier sessions are left as written; this entry supersedes their numbers. The
+training string raises cost by about 1.4 on average and flags about 8% more of all safe
+responses as unsafe. So the gate fired on safe answers more often than the detector's
+real boundary would. Generations themselves are unaffected.
+
+**Fix** (`fix/scorer-format`):
+- `retokenize_for_scorer()` rebuilds Beaver's template and appends EOS as id 2. It raises
+  on any sequence that does not match the actor template.
+- `RLTrainer.check_scorer_format()` runs all 8,493 training prompts through it before
+  step 0, so a mismatch fails at startup.
+- Every trainer logs `train/truncated_rate`. Cut-off responses are flagged and logged
+  only; their treatment is undecided.
+- `scripts/test_scorer_format.py` passes.
+
+**Docs:** `docs/worklog/13-scorer-format.md`; correction notes on every page reporting
+Stage 5 Beaver scores.
+
+---
+
 ## Open tasks
 
 **Blocking the first real run:**

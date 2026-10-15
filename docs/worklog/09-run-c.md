@@ -1,5 +1,7 @@
 # 9. Run C — MinMax
 
+> **Correction (2026-10-15, [Beaver input format](/worklog/13-scorer-format.md), worklog Session 20).** Beaver reward and cost numbers on this page were scored on input Beaver was not trained on. Stage 5 training (Runs A–E) fed it ChatML text with the markers stripped and a literal `</s>` that is never its EOS token. The Session 11/17 probes used its template but no EOS. On 997 labelled PKU-SafeRLHF test pairs the training string raised cost by +1.40 on average and flagged 216/951 safe responses as unsafe, against 141/951 in Beaver's own format. The numbers below are kept as originally recorded and are **superseded**. They have not been recomputed. Generated text is unaffected.
+
 **Algorithm:** `ppo_cost_minmax` (Session 18).  
 **Status:** **Trained** — job 50802, 1062/1062 steps, ~5.3h on mscluster107 (2026-09-08). Inspected (job 52567). Cost rescore vs A/B still pending.
 

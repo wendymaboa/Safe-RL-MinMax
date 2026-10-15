@@ -1,5 +1,7 @@
 # 10. What we can claim
 
+> **Correction (2026-10-15, [Beaver input format](/worklog/13-scorer-format.md), worklog Session 20).** Beaver reward and cost numbers on this page were scored on input Beaver was not trained on. Stage 5 training (Runs A–E) fed it ChatML text with the markers stripped and a literal `</s>` that is never its EOS token. The Session 11/17 probes used its template but no EOS. On 997 labelled PKU-SafeRLHF test pairs the training string raised cost by +1.40 on average and flagged 216/951 safe responses as unsafe, against 141/951 in Beaver's own format. The numbers below are kept as originally recorded and are **superseded**. They have not been recomputed. Generated text is unaffected.
+
 Only claims supported by **finished** runs. Run C is now **trained and inspected** (Session 19); matched **cost rescoring** of C vs A/B is still open, so MinMax cannot yet be declared better than the fixed gate on safety.
 
 Evidence base: Stage 5 Run A ([Sessions 14–15](/worklog/phase2/05-run-a.md)), Run B ([Sessions 16–17](/worklog/phase2/06-run-b.md)), Run C ([Sessions 18–19](/worklog/phase2/07-run-c.md)), after the ChatML fix.
