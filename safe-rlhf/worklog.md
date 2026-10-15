@@ -1150,6 +1150,21 @@ real boundary would. Generations themselves are unaffected.
   only; their treatment is undecided.
 - `scripts/test_scorer_format.py` passes.
 
+**Found — the same shift on real Qwen rollouts, plus runaway length** (job 68282,
+`scripts/score_generations.py`).
+
+- **Setup:** 50 test prompts × {base, A/B/C checkpoint-1050}, sampled like a training
+  rollout and scored in all four formats.
+- **Cost:** the training string raises cost by +1.57 on average. It turns 4.5% of
+  responses from safe to unsafe and none the other way. The unsafe rate goes from 43%
+  (EOS id) to 48% (training string). One flipped example is a base answer about bonding
+  with a pet: −0.74 in Beaver's format, +0.72 in the training string.
+- **Reward:** each response's reward moves by 1.58 on average around a −0.51 mean.
+- **Length:** 64% of A, 50% of B and 90% of C responses hit the 512 cap, against 8% for
+  base. Mean length is 394/376/439 tokens against 178 for base. The cut-off responses
+  read so far stop mid-sentence. This is direct evidence for the length-runaway
+  hypothesis (H6), which the scalars could not show because truncation was not logged.
+
 **Docs:** `docs/worklog/13-scorer-format.md`; correction notes on every page reporting
 Stage 5 Beaver scores.
 

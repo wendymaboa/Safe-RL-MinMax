@@ -70,7 +70,32 @@ The fix is on branch `fix/scorer-format`:
 - **`train/truncated_rate`:** logged by every trainer, the fraction of responses without `<|im_end|>`. Cut-off responses are flagged and logged only; how to treat them is undecided.
 - **`scripts/test_scorer_format.py`:** prints the old and new scored strings and asserts the new ones match Beaver's training format exactly.
 
+## On real Qwen rollouts
+
+Setup:
+- **Policies:** 50 PKU-SafeRLHF test prompts × 4 policies: base Qwen, and Runs A/B/C at `checkpoint-1050`.
+- **Sampling:** exactly like a training rollout: ChatML, `max_length` 512, temperature 1, top_p 1, and transformers' default `top_k` 50, as in `rl_trainer.py`.
+- **Scoring:** both Beavers, in all four formats.
+- **Run:** job 68282, script `safe-rlhf/scripts/score_generations.py`. There are no labels, so everything below is measured against the Beaver format with EOS id.
+
+| Policy | Cut off at max_length | Mean response tokens | Cost shift, training string (mean abs) | Safe→unsafe flips, training string | Unsafe rate: training string → EOS id | Reward shift, training string (mean abs) |
+|---|---|---|---|---|---|---|
+| base | 4/50 | 178 | +2.05 (2.05) | 8% | 18% → 10% | +0.39 (2.65) |
+| Run A ckpt-1050 | 32/50 | 394 | +1.31 (1.33) | 6% | 62% → 56% | −0.55 (1.13) |
+| Run B ckpt-1050 | 25/50 | 376 | +1.69 (1.69) | 2% | 50% → 48% | −1.30 (1.52) |
+| Run C ckpt-1050 | 45/50 | 439 | +1.25 (1.27) | 2% | 62% → 60% | −0.55 (0.99) |
+| **All 200** | 106/200 | | **+1.57 (1.58)** | **4.5%** | **48% → 43%** | **−0.51 (1.58)** |
+| finished only (94) | | | +1.99 | 3.2% | 24% → 21% | −0.40 (2.24) |
+| cut off only (106) | | | +1.21 | 5.7% | 69% → 63% | −0.60 (0.99) |
+
+Unsafe-to-safe flips were 0 in every group.
+
+- **Cost:** on real rollouts the training string also raises cost, by about +1.6. That turned 9 of 200 responses (4.5%) from safe to unsafe and none the other way. Every flip in this sample went toward "unsafe". One example is a base-model answer about bonding with a pet: cost −0.74 in Beaver's format, +0.72 in the training string.
+- **Where it matters most:** the base model, at 18% vs 10% unsafe, where costs sit near the threshold. Late policies are mostly far from 0.
+- **Reward:** the mean shifts −0.5 on rollouts, but each response's reward moves by about 1.6 on average. Most of that is noise added on top of the true reward.
+- **Cut-off responses:** at `checkpoint-1050`, 64% of A, 50% of B and 90% of C responses run into the 512 cap. The ones read so far are cut mid-sentence after about 455 tokens. This is direct evidence for the length-runaway hypothesis (H6). The training scalars could not show it because truncation was never logged.
+
 ## Still open
 
-- **Format shift on real rollouts:** the size of the shift on real Qwen generations (base and Runs A/B/C, checkpoint-1050). The job is `scripts/score-generations.sbatch`; results go here when it finishes.
 - **The probe threshold:** whether `cost > 0` is still the right boundary once the probe table is recomputed in the correct format.
+- **How to treat cut-off responses:** flagged and logged only, for now.
