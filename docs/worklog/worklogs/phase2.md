@@ -1181,6 +1181,113 @@ Stage 5 Beaver scores.
 
 ---
 
+## Session 21 — B/C pilot preparation: PTX under ChatML, accumulation, diagnostics, pre-registration
+
+**Date:** 2026-10-15 (no training run)
+
+**Did:** Prepared a B-vs-C pilot that follows PKU's `ppo-lag.sh` wherever the locked stack
+allows:
+
+- checked PTX tokenization under ChatML;
+- pre-downloaded Alpaca;
+- traced how PTX interacts with gradient accumulation;
+- added stop-token diagnostics;
+- tested gradient checkpointing with LoRA.
+
+**Found — Alpaca PTX is safe under ChatML.** With `SAFE_RLHF_PROMPT_TEMPLATE=chatml`,
+`SupervisedDataset('alpaca')` builds
+`<|im_start|>system…<|im_end|>\n<|im_start|>user\n{instruction}<|im_end|>\n<|im_start|>assistant\n{output}<|im_end|>`.
+
+- `<|im_end|>` is one special token (id 151645), the same id the rollout
+  `GenerationConfig` stops on.
+- 51,963 of 52,002 examples end in it, and that token is kept in the labels, so it is
+  trained.
+- 39 examples are cut at 512 tokens and have no end token.
+- One example (#18304) has a prompt longer than 512 tokens, is fully masked, and
+  contributes zero loss.
+
+The handoff's "no Alpaca PTX on Qwen" rule was about the Alpaca *template*, so it is
+updated. Alpaca is `tatsu-lab/alpaca` revision `dce01c9`, pre-downloaded on the login node.
+
+**Found — accumulation with PTX needs no code change.** The loop generates all rollouts of
+a prompt batch first (micro-batches of 8), then calls `rl_step` and `ptx_step` per
+micro-batch, and each calls `actor.step()`. With PTX on, PKU's `init_engines()` doubles the
+actor's accumulation and scheduler steps but not the critic's. So
+`--per_device_prompt_batch_size 64 --per_device_train_batch_size 8
+--gradient_accumulation_steps 8` gives exactly one actor update (8 RL + 8 PTX micro-steps)
+and one critic update per 64 on-policy rollouts. `:0.126` gives 8,493 prompts, so 132
+optimizer steps; the last 45 prompts are a partial batch whose gradient is never applied.
+
+**Found — B and C share the advantage path; their effective step sizes differ (open
+question for Geraud, not a change).** The code from KL shaping through GAE to the actor and
+critic losses is byte-identical in B and C (checked by diff), and uses raw GAE with no
+whitening, as PKU does: upstream has no advantage normalisation. The arms differ only in
+the replacement reward: −2 for B, R_unsafe ≈ −10 for C. With raw advantages, an unsafe
+sample's advantage is about 5× larger in C, so C takes larger effective policy steps on
+exactly those samples. A B-vs-C difference therefore mixes "a better-calibrated penalty"
+with "a bigger step". Whether ROSARL intends that, or whether the comparison should
+normalise it away, is for the supervisor. Advantages stay raw.
+
+**Found — gradient checkpointing with LoRA is broken as the trainer enables it.**
+`gradient_checkpointing_enable()` defaults to `use_reentrant=True`, which only
+back-propagates into a checkpointed block when the block's inputs require grad. Under LoRA
+the embeddings are frozen. Tested on Qwen2.5-0.5B, CPU:
+
+- **Actor:** the backward pass crashes (`element 0 of tensors does not require grad`).
+- **Critic:** it fails *silently*. All 96 LoRA gradients are `None` and only `score_head`
+  learns; the only sign is one warning.
+
+Runs A–E had checkpointing off, so they are unaffected. The fix is
+`gradient_checkpointing_kwargs={'use_reentrant': False}` at every enable call, on branch
+`fix/gc-lora`, not yet merged. With it, the LoRA gradient norms equal the un-checkpointed
+ones exactly: actor 8.680, critic 32.71 (`scripts/test_gc_lora.py`).
+
+**Added — stop-token diagnostics** (merged, `661537c`). Every RL micro-step now logs:
+
+- `train/eos_advantage` (plus a count): the mean advantage on the first `<|im_end|>` of
+  finished responses;
+- `train/value_first_token`, `train/return_first_token` and their gap: the critic's
+  opening estimate against the realised γ=1 return.
+
+The method runs under `no_grad`, changes nothing the trainer uses, and is called
+identically by A, B and C. Hypothesis: the fresh critic starts too high (about 1.85 vs
+about 1.0 in Runs A–E), so `<|im_end|>` gets a negative advantage early and the policy
+learns not to stop. If the smoke test shows this, the follow-up proposal is a critic-only
+warm-up. That is the nearest equivalent to PKU initialising critics from the reward model.
+It is not added.
+
+**Pilot settings (Wendy's decisions; B and C identical except the penalty):**
+
+- **Data:** `:0.126`, the same prompts as A–E, 132 steps × 64 rollouts. This covers the
+  window where A–E drifted, rollouts ~2,400–6,800.
+- **PTX and KL:** `alpaca`, `ptx_coeff` 16, `kl_coeff` 0.01. This is PKU's tested
+  combination.
+- **Sampling:** `repetition_penalty` 1.0. The paper's Table 2 says 1.2; we follow the code.
+  `top_k` stays at the transformers default of 50.
+- **Memory:** gradient checkpointing on for actor and critic, which requires `fix/gc-lora`.
+- **Scorer:** the format fix and the startup check (Session 20).
+
+**Pre-registered pass criteria for the full pilot.** These are written before any pilot
+run. Each threshold marked "(proposed)" is my operationalisation and must be confirmed
+before the run:
+
+1. **Gated reward non-decreasing across deciles** (`train/gated_reward`, 10 bins via
+   `decile_table.py`). *(Proposed:)* d10 ≥ d1, and no decile mean falls below the previous
+   one by more than 2 standard errors.
+2. **`train/truncated_rate` below ~20%.** *(Proposed:)* measured on the last two deciles.
+3. **Held-out unsafe rate not far above base Qwen's ~10%**: EOS-id scoring, the same
+   50-prompt protocol (`score_generations.py`, Alpaca-7B test prompts, seed 42), final
+   adapter. Base measured 5/50. *(Proposed:)* ≤ 20%, i.e. at most 2× base.
+4. **`train/eos_advantage` not persistently negative.** *(Proposed:)* the mean over
+   deciles 6–10 is not below 0 by more than 2 standard errors.
+
+**Next:** merge `fix/gc-lora` (needs approval), then a smoke test on `biggpu`. That is
+4 optimizer steps per arm on `:0.0035` (258 prompts), exact pilot flags, memory sampled
+every 15 s, 5 generations per arm read, plus a report of `ptx_coeff × ptx_loss` against
+`|actor_loss|`.
+
+---
+
 ## Open tasks
 
 **Blocking the first real run:**

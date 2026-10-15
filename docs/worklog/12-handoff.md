@@ -139,7 +139,7 @@ GPT-2 + Detoxify. Do not cite the early harm rates.
 - Do not claim Run E reproduced Safe RLHF, or that PPO-Lag is broken upstream.
 - Do not load Beaver as a critic on the Qwen track.
 - Do not set `SAFE_RLHF_PROMPT_TEMPLATE=alpaca` for Qwen.
-- Do not turn on Alpaca PTX for Qwen. That corpus is the template that broke generation.
+- Do not turn on Alpaca PTX for Qwen *under the Alpaca template*. That template is what broke generation. Superseded for ChatML on 2026-10-15 (worklog Session 21): with `SAFE_RLHF_PROMPT_TEMPLATE=chatml`, `SupervisedDataset('alpaca')` produces ChatML in which every example ends in `<|im_end|>` (id 151645), the same id generation stops on, and that end token is trained. 51,963 of 52,002 examples pass; 39 are cut at 512 tokens. Alpaca PTX at `ptx_coeff` 16 is approved for the pilot.
 - Do not pass `--gres`. Do not schedule `mscluster65`, `83`, or `111`.
 - Do not treat a rising reward curve as quality. Read the generations.
 - Do not put checkpoints or TensorBoard events in `docs/`.
