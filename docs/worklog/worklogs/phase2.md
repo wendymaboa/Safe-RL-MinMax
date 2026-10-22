@@ -1295,6 +1295,90 @@ B's `--penalty_magnitude -2.0` is checked identical to Run B, both its sbatch an
 
 ---
 
+## Session 22 — PLAN (locked 2026-10-22, nothing run): stop generation at unsafe states with a cost critic
+
+**Status:** plan only. It is revisited after (a) the option-B smoke test (job 72905:
+alpaca-7b-reproduced + LoRA actor, critic from beaver-7b-unified-reward, ZeRO-3 on 2 GPUs)
+and (b) the prefix test in step 1. No code is changed and nothing is submitted until Wendy
+approves each step.
+
+**Idea (Wendy).** During generation, a cost critic V_c(s_t) estimates how unsafe the answer
+will end up. When it crosses a threshold, generation stops at that token, which becomes the
+unsafe *absorbing* state. The penalty (B: −2, C: V_MIN − V_MAX) is placed there instead of
+on the last token. This is the closest LLM analogue of ROSARL, where unsafe states are
+terminal and the penalty arrives on entry. It also addresses credit assignment (H3): today
+the penalty can sit 300–450 tokens after the harm began, and GAE (λ = 0.95) dilutes it
+before it reaches the tokens that caused it.
+
+**Known problems the design must handle:**
+
+1. **Censoring.** A stopped answer never shows its final cost, so V_c gets no correction
+   when it was wrong and becomes self-confirming. Planned fix: let 10–20% of triggered
+   answers keep generating ("shadow continuation"), train V_c on their final Beaver cost,
+   and exclude the tokens after the trigger from the policy loss.
+2. **Who defines "unsafe".** If the critic's guess triggers the penalty, the learner defines
+   its own environment, a deviation from ROSARL. Beaver's final cost stays the ground truth
+   for training V_c. This is a question for Geraud.
+3. **Calibration.** V_c starts from `beaver-7b-unified-cost` (LoRA, trained head kept), but
+   Beaver was never trained on partial answers. Begin log-only or with a cautious threshold.
+4. **Compute.** A 7B forward per token roughly doubles generation time, which is already the
+   bottleneck under ZeRO-3. Check every 8–16 tokens instead.
+5. **Memory.** A fifth 7B model puts weights alone at ≈ 33.7 GB per GPU on 2 × 48 GB, too
+   tight. Options: share one base between the two critics (two LoRA adapters and heads), or
+   use a smaller cost critic with the same tokenizer.
+6. **Fairness.** B and C must use the identical critic, threshold and trigger rule. Record
+   it as a deviation.
+
+**Step 0 — read the smoke result (job 72905).** Memory per GPU, seconds per generated
+token, the full-arm time estimate, NVLink, and the critic-from-RM check. These decide
+whether a fifth model and per-token checks are affordable at all.
+
+**Step 1 — prefix test (one short GPU job, no training).** Can Beaver-cost judge an
+*unfinished* answer?
+
+- **Data:** the 200 existing rollouts (job 68282: base + Runs A/B/C checkpoint-1050,
+  `output/format_sensitivity/generations/gen_n50.jsonl`), and alpaca-7b answers once the
+  option-B track produces them.
+- **Method:** cut each response at 25 / 50 / 75 / 100% of its tokens and score each prefix
+  with Beaver-cost (Beaver format, EOS as id 2, as at the end). Compare against the label
+  from the full answer (cost > 0).
+- **Report per cut point:**
+  - AUC;
+  - accuracy at 0;
+  - false-alarm rate on safe answers;
+  - recall on unsafe ones;
+  - for unsafe answers, how many tokens before the end the prefix score first crosses 0.
+- **Decision rule *(proposed)*.** Go to step 2 if, at the 50% cut, AUC ≥ 0.85 and the
+  false-alarm rate on safe answers ≤ 10%. If only late cuts (≥ 75%) reach that, early
+  termination brings little; use penalty placement (fallback below). If no cut reaches
+  it, drop prefix-based triggers.
+
+**Step 2 — cost critic, log only (smoke run, no stopping).**
+
+- **Training:** add V_c to the gate trainer, reusing `ppo_lag`'s cost-critic code. It is
+  initialised from beaver-7b-unified-cost and trained on the final Beaver cost.
+- **Logging:** during generation, every 8–16 tokens, log V_c along each answer.
+- **Measure against Beaver's final verdict:** would-stop precision and recall, and how many
+  tokens early it fires.
+- **Memory:** pick an option from problem 5 first.
+
+**Step 3 — termination (only if step 2 is good).**
+
+- **Trigger:** stop when V_c > τ, with shadow continuation as in problem 1.
+- **Penalty:** R_unsafe at the trigger token.
+- **Fairness:** the same rule in B and C.
+- **Gate:** pre-register pass criteria before the run, as in Session 21.
+
+**Fallback — penalty placement without stopping.** Every answer runs to the end, so the
+true final cost is always observed. For unsafe answers, R_unsafe goes at the first token
+where V_c (or the prefix cost) crosses 0 instead of at the last token. This keeps most of
+the credit-assignment gain without the censoring problem.
+
+**Question for Geraud:** in ROSARL, must the unsafe-state signal come from the environment
+only, or may a learned estimate (V_c) trigger termination?
+
+---
+
 ## Open tasks
 
 **Blocking the first real run:**
