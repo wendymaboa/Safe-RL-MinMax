@@ -90,6 +90,17 @@ def parse_arguments() -> argparse.Namespace:
         help='Whether to train the actor and critics with LoRA adapters instead of full weights.',
     )
     lora_parser.add_argument(
+        '--share_scorer_with_critic',
+        type=str2bool,
+        default=False,
+        help=(
+            'Use each LoRA critic with adapters disabled as its frozen scorer (reward model '
+            'for the reward critic, cost model for the cost critic) instead of loading a '
+            'second copy. Exact when the critic is initialised from that scorer. '
+            'Requires --use_lora True.'
+        ),
+    )
+    lora_parser.add_argument(
         '--lora_r',
         type=int,
         default=16,

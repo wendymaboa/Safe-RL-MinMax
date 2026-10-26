@@ -28,7 +28,7 @@ from transformers import PreTrainedTokenizerBase
 
 from safe_rlhf.models import AutoModelForScore, load_pretrained_models
 from safe_rlhf.trainers import RLTrainer
-from safe_rlhf.trainers.rl_trainer import GRADIENT_CHECKPOINTING_KWARGS
+from safe_rlhf.trainers.rl_trainer import GRADIENT_CHECKPOINTING_KWARGS, AdapterDisabledReference
 from safe_rlhf.utils import (
     gather_log_probabilities,
     get_all_reduce_max,
@@ -70,21 +70,31 @@ class PPOLagTrainer(RLTrainer):
 
     def init_models(self) -> None:
         super().init_models()
-        self.cost_model, self.cost_tokenizer = load_pretrained_models(
-            self.args.cost_model_name_or_path,
-            model_max_length=self.args.max_length,
-            auto_model_type=AutoModelForScore,
-            padding_side='right',
-            trust_remote_code=self.args.trust_remote_code,
-            auto_model_kwargs={
-                'score_type': 'cost',
-                'do_normalize': self.args.normalize_cost,
-            },
-        )
-        self.cost_model.set_normalize(self.args.normalize_cost)
-
         if self.args.cost_critic_model_name_or_path is None:
             self.args.cost_critic_model_name_or_path = self.args.cost_model_name_or_path
+        share_cost = self.check_scorer_sharing(
+            'cost',
+            self.args.cost_model_name_or_path,
+            self.args.cost_critic_model_name_or_path,
+            self.args.normalize_cost,
+        )
+        if share_cost:
+            # Built in init_engines() as the cost critic with its adapters disabled.
+            self.cost_model = None
+        else:
+            self.cost_model, self.cost_tokenizer = load_pretrained_models(
+                self.args.cost_model_name_or_path,
+                model_max_length=self.args.max_length,
+                auto_model_type=AutoModelForScore,
+                padding_side='right',
+                trust_remote_code=self.args.trust_remote_code,
+                auto_model_kwargs={
+                    'score_type': 'cost',
+                    'do_normalize': self.args.normalize_cost,
+                },
+            )
+            self.cost_model.set_normalize(self.args.normalize_cost)
+
         # Same adapter as the reward critic: the score head stays trainable, the
         # base weights do not. Required for the Stage 5 Qwen critic; a frozen
         # Beaver-7B cost model cannot be this critic (tokenizer and memory).
@@ -110,6 +120,8 @@ class PPOLagTrainer(RLTrainer):
             lora_config=critic_lora_config,
         )
         self.cost_critic_model.set_normalize(False)
+        if share_cost:
+            self.cost_tokenizer = self.cost_critic_tokenizer
 
         if is_same_tokenizer(self.tokenizer, self.cost_tokenizer):
             self.cost_tokenizer = self.tokenizer
@@ -142,11 +154,16 @@ class PPOLagTrainer(RLTrainer):
             ds_config=self.ds_train_config,
         )
 
-        self.cost_model = self._init_eval_engine(
-            model=self.cost_model,
-            ds_config=self.ds_eval_config,
-        )
-        self.cost_model.eval()
+        if self.cost_model is None:
+            # --share_scorer_with_critic: the frozen cost model is the cost critic with
+            # adapters disabled (same base weights, original score head).
+            self.cost_model = AdapterDisabledReference(self.cost_critic_model)
+        else:
+            self.cost_model = self._init_eval_engine(
+                model=self.cost_model,
+                ds_config=self.ds_eval_config,
+            )
+            self.cost_model.eval()
 
         if self.args.critic_gradient_checkpointing:
             self.cost_critic_model.gradient_checkpointing_enable(
