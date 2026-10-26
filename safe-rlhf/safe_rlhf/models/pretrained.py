@@ -210,5 +210,10 @@ def load_pretrained_models(  # pylint: disable=too-many-arguments
     )
     resize_tokenizer_embedding(tokenizer=tokenizer, model=model)
     if lora_config is not None:
-        model = get_peft_model(model, lora_config)
+        # Keep adapter weights in the base model's dtype. PEFT's default upcasts them to
+        # fp32; under ZeRO-3 DeepSpeed does not recast zero-init models, so fp32 LoRA next
+        # to an fp16/bf16 modules_to_save head (the critic's score_head) breaks ZeRO-3's
+        # single-dtype assert (job 73116). Under ZeRO-2 the engine casts everything to
+        # fp16 anyway, so ZeRO-2 runs are unchanged.
+        model = get_peft_model(model, lora_config, autocast_adapter_dtype=False)
     return model, tokenizer
