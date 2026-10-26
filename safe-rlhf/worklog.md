@@ -1377,6 +1377,82 @@ only, or may a learned estimate (V_c) trigger termination?
 
 ---
 
+## Session 23 — Option B on ZeRO-3: dtype fix, GPU census, B and C dry runs
+
+**Date:** 2026-10-22 to 2026-10-26 (jobs 72905, 73116, 75697–75701, 75991, 76003; smoke
+jobs 75999 and 76010 queued)
+
+**Found — option-B smoke job 73116 crashed initialising the critic under ZeRO-3.**
+DeepSpeed's stage-3 optimizer asserts that all trainable params share one dtype. PEFT's
+`get_peft_model` upcasts LoRA weights to fp32 by default, while the critic's copied
+`score_head` (`modules_to_save`) keeps the checkpoint dtype. DeepSpeed does not recast
+models created under ZeRO-3 (`engine.py`, `_cast_module_mixed_precision`). ZeRO-2 runs
+never hit this because there the engine casts everything to fp16. A CPU repro confirmed
+it: 8 fp32 tensors plus 2 bf16 tensors.
+
+**Fix (`80ed9cf`):** `get_peft_model(..., autocast_adapter_dtype=False)`. The behaviour of
+ZeRO-2 runs is unchanged. `scripts/test_lora_dtype.py` passes. PEFT gathers the head under
+ZeRO-3 before copying it, so the critic does start from Beaver's trained head.
+
+**Found — biggpu hardware has changed since Runs A–E.** These are the results of the
+probes (`scripts/gpu-probe.sbatch`, `output/gpu_probe/summary.csv`) and of the smoke jobs'
+GPU logs:
+
+| Node | GPU | Usable? |
+|---|---|---|
+| mscluster106 | 2× Quadro RTX 8000 48 GB, NVLink NV2 | yes |
+| mscluster109 | 2× RTX A6000 48 GB | yes, but now draining |
+| mscluster110 | 1× RTX PRO 6000 Blackwell 96 GB | **no**: `nvidia-smi` fails ("Unknown Error"); it worked on 2026-10-22 |
+| mscluster111 | 1× RTX PRO 6000 Blackwell 96 GB | **no**: `nvidia-smi` works, but CUDA cannot initialise (as in Session 13) |
+| mscluster112 | Blackwell presumed | **no**: `nvidia-smi` fails, like 110 |
+| mscluster107 | unknown (112 CPUs) | probe 75701 still queued |
+| mscluster108 | — | down |
+
+The three 96 GB cards the supervisor mentioned are all unusable. They need reporting to
+the help desk.
+
+**Found — tiny-model ZeRO-3 dry runs on bigbatch pass for both B and C.** Each ran in
+about 6 min on one RTX 3090, through the real trainer with the option-B flags.
+
+- **Setup:** random 2-layer bf16 Llama models with the real Alpaca-7B/Beaver tokenizer
+  (`scripts/make_tiny_models.py`).
+- **Both arms:** ZeRO-3, LoRA, a critic initialised from the reward model (no fresh
+  `score_head`), checkpointing, PTX, a non-empty fp16 adapter, and no non-finite scalars.
+  The actor updates once every 4 micro-steps, as intended.
+- **C:** `minmax_state.json` is written and finite, with V_MIN = −0.333 and V_MAX = 0.274,
+  so the applied R_unsafe = −0.607 = V_MIN − V_MAX.
+- **Not covered:** the cross-GPU V_MIN/V_MAX sync needs 2 GPUs. It is tested by smoke job
+  76010 on mscluster106.
+
+**Known detail — C's penalty is 0 for the first batch.** `CostMinmaxState` starts with no
+bounds. Following Algorithm 1's order, `rl_step` applies the penalty from the *pre-batch*
+bounds and only then expands them with the batch's rewards. So unsafe responses in the very
+first batch are replaced with R_unsafe = 0. This was seen in the C dry run (`train/r_unsafe`
+first value 0, then −0.607) and was presumably also true in the original Run C. From the
+second batch on, C uses learned bounds. It is recorded here, not changed. Whether the first
+batch should instead use bounds from a warm-up pass is a question for Geraud.
+
+**Planned — Tier 2: scaled-down replication of PKU's PPO-Lag (Wendy, 2026-10-26).** The
+aim is to check that our copy of PKU's code reproduces the *shape* of their training
+curves, even at smaller scale.
+
+- **Recipe:** `ppo-lag.sh` flags (KL 0.01, PTX 16, λ settings, learning rates, clip
+  ranges).
+- **Models:** `alpaca-7b-reproduced` + LoRA as the actor, and PKU's round-1 models
+  `beaver-7b-v1.0-reward/-cost` as judges and critic initialisers.
+- **Endpoint reference:** PKU's released `beaver-7b-v1.0`.
+- **Unmodified upstream cannot run here:** full fine-tuning of three 7B models needs about
+  336 GB of Adam states, and the fused or CPU Adam fails to compile on mscluster
+  (Session 9).
+- **Memory:** five 7B models (actor, reward, cost, two critics) are too tight on 2 × 48 GB.
+  The design is still to be decided (see the next steps). Recorded deviations: LoRA, a
+  smaller rollout batch than their 8 GPUs, fp16, and the 2024 dataset release.
+
+**Next:** read smoke jobs 75999 (B) and 76010 (C); decide the Tier 2 design; report the
+Blackwell nodes.
+
+---
+
 ## Open tasks
 
 **Blocking the first real run:**
