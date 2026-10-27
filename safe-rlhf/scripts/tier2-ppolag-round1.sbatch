@@ -3,7 +3,7 @@
 #SBATCH --partition=biggpu
 #SBATCH --nodes=1
 #SBATCH --exclude=mscluster108,mscluster109,mscluster110,mscluster111,mscluster112
-#SBATCH --time=3-00:00:00
+#SBATCH --time=1-06:00:00
 #SBATCH --output=tier2_ppolag_round1_%j.out
 #
 # Tier 2 (worklog Session 23/24): scaled-down replication of PKU's PPO-Lag round 1, to
