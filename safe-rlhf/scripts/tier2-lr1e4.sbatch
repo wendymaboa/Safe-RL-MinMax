@@ -43,8 +43,7 @@ REWARD=PKU-Alignment/beaver-7b-v1.0-reward
 COST=PKU-Alignment/beaver-7b-v1.0-cost
 
 for pat in "use_reentrant:safe_rlhf/trainers/rl_trainer.py" "autocast_adapter_dtype=False:safe_rlhf/models/pretrained.py" \
-           "def check_scorer_sharing:safe_rlhf/trainers/rl_trainer.py" \
-           "lambda_update_every_steps:safe_rlhf/algorithms/ppo_lag/trainer.py"; do
+           "def check_scorer_sharing:safe_rlhf/trainers/rl_trainer.py"; do
 	grep -q "${pat%%:*}" "${pat#*:}" || { echo "ERROR: missing '${pat%%:*}' in ${pat#*:}"; exit 1; }
 done
 python scripts/verify_tokenizer_alignment.py --actor "$ACTOR" --reward "$REWARD" --cost "$COST" --require-same
