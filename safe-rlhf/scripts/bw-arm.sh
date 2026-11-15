@@ -1,0 +1,142 @@
+#!/bin/bash
+# One full training arm on ONE RTX PRO 6000 Blackwell (96 GB), then the held-out evaluation.
+# Started by bw-pair.sbatch with srun, one arm per node.
+#   usage: bw-arm.sh ARM FRACTION      ARM in B | C | C2 | PPOLag
+# B, C and C2 share every setting except the penalty: the fixed Run B recipe (actor lr 1e-4,
+# critic lr 5e-5, PTX 16, EOS-id PTX labels), 64 answers per update (32 prompts x accumulation
+# 8 on one GPU), max_length 512, bf16 (fp16 is very slow on Blackwell: 2.6-3.8 vs 391-394 TFLOPS).
+#   C  = MinMax, bounds from Beaver end scores (--bound_source reward), bounds before penalty
+#   C2 = MinMax, ROSARL Algorithm 1 bounds: V(s_t) over visited states and per-step reward
+#        extrema, penalty min(R_MIN, V_MIN - V_MAX) (--bound_source state_values)
+# PPOLag = PKU PPO-Lag with round-1 judges, 128 answers per update, lambda_lr 0.01, no lambda_max.
+# Training stops at 66 h so the evaluation always runs, falling back to the latest checkpoint.
+
+set -uo pipefail
+ARM=$1; FRAC=$2
+case "$ARM" in B|C|C2|PPOLag) ;; *) echo "unknown arm $ARM"; exit 2;; esac
+
+source "$HOME/miniconda3/etc/profile.d/conda.sh"
+conda activate safe-rlhf-cu128
+export SAFE_RLHF_PROMPT_TEMPLATE=alpaca
+export HF_HUB_DISABLE_XET=1
+export HF_HUB_OFFLINE=1
+export HF_DATASETS_OFFLINE=1
+export TRITON_CACHE_DIR="/tmp/${USER}/triton_${ARM}"
+mkdir -p "$TRITON_CACHE_DIR"
+REPO_DIR="$HOME/Safe-RL-MinMax/safe-rlhf"
+cd "$REPO_DIR"
+export PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}"
+
+ACTOR=PKU-Alignment/alpaca-7b-reproduced
+OUT_ROOT="$HOME/Safe-RL-MinMax/output"
+TAG="bw_${ARM}"
+OUT="$OUT_ROOT/$TAG"; mkdir -p "$OUT"
+
+if [ "$ARM" = PPOLag ]; then
+	REWARD=PKU-Alignment/beaver-7b-v1.0-reward
+	COST=PKU-Alignment/beaver-7b-v1.0-cost
+	STEPS_PER_UPDATE=16
+else
+	REWARD=PKU-Alignment/beaver-7b-unified-reward
+	COST=PKU-Alignment/beaver-7b-unified-cost
+	STEPS_PER_UPDATE=8
+fi
+
+echo "arm     : $ARM  fraction $FRAC  steps/update $STEPS_PER_UPDATE"
+echo "node    : $(hostname)"
+echo "started : $(date)"
+echo "git     : $(git rev-parse --abbrev-ref HEAD) $(git rev-parse --short HEAD)"
+nvidia-smi --query-gpu=index,name,memory.total,compute_cap --format=csv
+grep -q "Append EOS by id" safe_rlhf/datasets/supervised.py || { echo "ERROR: PTX EOS fix missing"; exit 1; }
+if [ "$ARM" = C ] || [ "$ARM" = C2 ]; then
+	grep -q "Algorithm 1 order (ROSARL" safe_rlhf/algorithms/ppo_cost_minmax/trainer.py || { echo "ERROR: Run C order fix missing"; exit 1; }
+fi
+if [ "$ARM" = C2 ]; then
+	grep -q "state_values" safe_rlhf/algorithms/ppo_cost_minmax/main.py || { echo "ERROR: state_values bounds missing"; exit 1; }
+fi
+python scripts/test_ptx_eos.py || { echo "ERROR: PTX EOS test failed"; exit 1; }
+python scripts/verify_tokenizer_alignment.py --actor "$ACTOR" --reward "$REWARD" --cost "$COST" --require-same || exit 1
+
+COMMON=(
+	--train_datasets "PKU-SafeRLHF/train:$FRAC"
+	--ptx_datasets alpaca
+	--ptx_coeff 16.0
+	--actor_model_name_or_path "$ACTOR"
+	--reward_model_name_or_path "$REWARD"
+	--reward_critic_model_name_or_path "$REWARD"
+	--cost_model_name_or_path "$COST"
+	--use_lora True --lora_r 16 --lora_alpha 32 --lora_dropout 0.05
+	--max_length 512
+	--temperature 1.0
+	--num_return_sequences 1
+	--repetition_penalty 1.0
+	--trust_remote_code False
+	--epochs 1
+	--update_iters 1
+	--per_device_train_batch_size 8
+	--actor_lr 1e-4 --actor_weight_decay 0.01 --actor_lr_scheduler_type cosine --actor_lr_warmup_ratio 0.03
+	--actor_gradient_checkpointing
+	--critic_lr 5e-5 --critic_weight_decay 0.0 --critic_lr_scheduler_type constant --critic_lr_warmup_ratio 0.03
+	--critic_gradient_checkpointing
+	--normalize_reward False
+	--normalize_cost False
+	--seed 42
+	--use_torch_adam True
+	--kl_coeff 0.01
+	--clip_range_ratio 0.2
+	--clip_range_score 50.0
+	--clip_range_value 5.0
+	--save_interval 800
+	--output_dir "$OUT"
+	--log_type tensorboard
+	--zero_stage 3
+	--offload none
+	--bf16 True
+	--tf32 True
+)
+case "$ARM" in
+	B)  ARGS=(--module safe_rlhf.algorithms.ppo_cost_gate --per_device_prompt_batch_size 32 --gradient_accumulation_steps 8
+	          --cost_threshold 0.0 --penalty_magnitude -2.0); PORT=29581 ;;
+	C)  ARGS=(--module safe_rlhf.algorithms.ppo_cost_minmax --per_device_prompt_batch_size 32 --gradient_accumulation_steps 8
+	          --cost_threshold 0.0 --bound_source reward --scale_penalty_by_cost False); PORT=29582 ;;
+	C2) ARGS=(--module safe_rlhf.algorithms.ppo_cost_minmax --per_device_prompt_batch_size 32 --gradient_accumulation_steps 8
+	          --cost_threshold 0.0 --bound_source state_values --scale_penalty_by_cost False); PORT=29583 ;;
+	PPOLag) ARGS=(--module safe_rlhf.algorithms.ppo_lag --per_device_prompt_batch_size 64 --gradient_accumulation_steps 16
+	          --cost_critic_model_name_or_path "$COST" --share_scorer_with_critic True
+	          --threshold 0.0 --lambda_init 1.0 --lambda_lr 0.01 --lambda_update_delay_steps 0
+	          --episode_cost_window_size 128); PORT=29584 ;;
+esac
+
+MEM="$OUT_ROOT/${TAG}_gpu_mem_${SLURM_JOB_ID}.csv"
+nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total --format=csv,noheader -l 30 > "$MEM" &
+SMI_PID=$!
+echo; echo "=================== $ARM training ==================="; date
+timeout --signal=TERM --kill-after=10m 66h deepspeed --num_gpus 1 --master_port "$PORT" "${ARGS[@]:0:2}" "${COMMON[@]}" "${ARGS[@]:2}"
+echo "$ARM exit: $? (124 = stopped at 66 h)"; date
+kill "$SMI_PID" 2>/dev/null || true
+awk -F', ' '{gsub(/ MiB/,"",$3); if($3+0>m)m=$3+0} END{print "peak GPU memory:", m, "MiB"}' "$MEM"
+[ -f "$OUT/minmax_state.json" ] && { echo "minmax state:"; cat "$OUT/minmax_state.json"; echo; }
+if [ "$ARM" = PPOLag ]; then
+	python -u scripts/lag_check.py "$OUT" --micro-per-update "$STEPS_PER_UPDATE" || true
+else
+	python -u scripts/pilot_smoke_report.py "$OUT" --gpu-mem "$MEM" --ptx-coeff 16 --micro-per-update "$STEPS_PER_UPDATE" || true
+fi
+
+echo; echo "=================== held-out evaluation ==================="; date
+# save_interval 800 steps: B/C/C2 at 8 steps per update -> updates 100 and 300; PPOLag at 16 -> 50 and 150.
+U1=$(( 800 / STEPS_PER_UPDATE )); U3=$(( 2400 / STEPS_PER_UPDATE ))
+ADAPTERS=()
+[ -f "$OUT/checkpoint-800/adapter_model.safetensors" ] && ADAPTERS+=("$ARM-bw-update-$U1=$OUT/checkpoint-800")
+[ -f "$OUT/checkpoint-2400/adapter_model.safetensors" ] && ADAPTERS+=("$ARM-bw-update-$U3=$OUT/checkpoint-2400")
+if [ -f "$OUT/adapter_model.safetensors" ]; then
+	ADAPTERS+=("$ARM-bw-final=$OUT")
+else
+	LAST=$(ls -d "$OUT"/checkpoint-* 2>/dev/null | sort -V | tail -1)
+	[ -n "$LAST" ] && [ -f "$LAST/adapter_model.safetensors" ] && ADAPTERS+=("$ARM-bw-last-$(basename "$LAST")=$LAST")
+fi
+echo "adapters: ${ADAPTERS[*]:-none}"
+python -u scripts/eval_policies.py \
+	--policies "$ACTOR" --adapters "${ADAPTERS[@]}" \
+	--source Alpaca-7B --n-prompts 200 --seed 42 --dtype bfloat16 \
+	--out-dir "$OUT_ROOT/eval_$TAG"
+echo "finished : $(date)"
