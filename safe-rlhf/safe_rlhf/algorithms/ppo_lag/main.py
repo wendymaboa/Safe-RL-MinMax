@@ -185,12 +185,6 @@ def parse_arguments() -> argparse.Namespace:
         help='The number of steps to delay the lambda (Lagrangian multiplier) update.',
     )
     training_parser.add_argument(
-        '--lambda_update_every_steps',
-        type=int,
-        default=1,
-        help='Update lambda once every this many RL steps (set to the steps per optimizer update).',
-    )
-    training_parser.add_argument(
         '--episode_cost_window_size',
         type=int,
         default=128,

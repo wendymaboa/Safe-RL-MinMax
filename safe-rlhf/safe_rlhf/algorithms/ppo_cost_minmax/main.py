@@ -150,14 +150,14 @@ def parse_arguments() -> argparse.Namespace:
     training_parser.add_argument(
         '--penalty_floor',
         type=float,
-        default=-50.0,
+        default=None,
         help=(
-            'Hard lower bound on R_unsafe = V_MIN - V_MAX. Default −50 matches '
-            '--clip_range_score so the floor is an engineering backstop, not the '
-            'comparison point: Run B\'s fixed penalty is −2.0, and the thesis question '
-            'is whether the self-calibrated bound moves past that. Phase 1 floored at '
-            '−2.0 because Detoxify rewards were bounded to [−1, 1]; do not reintroduce '
-            'that floor here or the saturation finding cannot be re-tested.'
+            'Optional lower bound on R_unsafe = V_MIN - V_MAX. Default: no floor, '
+            'as in ROSARL. Older scripts passed −50 as an engineering backstop. '
+            'Note that --clip_range_score still clips every per-token reward, the '
+            'gated penalty included, into [−clip_range_score, clip_range_score]. '
+            'Phase 1 floored at −2.0 because Detoxify rewards were bounded to [−1, 1]; '
+            'do not reintroduce that floor or the saturation finding cannot be re-tested.'
         ),
     )
     training_parser.add_argument(

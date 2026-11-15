@@ -100,7 +100,6 @@ deepspeed --num_gpus 2 --master_port 29548 \
 	--lambda_lr 0.1 \
 	--lambda_max 5.0 \
 	--lambda_update_delay_steps 0 \
-	--lambda_update_every_steps 8 \
 	--episode_cost_window_size 128 \
 	--kl_coeff 0.01 \
 	--clip_range_ratio 0.2 \

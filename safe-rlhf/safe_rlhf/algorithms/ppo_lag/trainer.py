@@ -348,11 +348,7 @@ class PPOLagTrainer(RLTrainer):
 
         dist.reduce(episode_cost, dst=0, op=dist.ReduceOp.AVG)
 
-        if (
-            is_main_process()
-            and self.global_step >= self.lambda_update_delay_steps
-            and (self.global_step + 1) % self.args.lambda_update_every_steps == 0
-        ):
+        if is_main_process() and self.global_step >= self.lambda_update_delay_steps:
             lambda_loss = -(episode_cost - self.threshold) * self.log_lambda.exp()
             self.log_lambda_optimizer.zero_grad()
             lambda_loss.backward()

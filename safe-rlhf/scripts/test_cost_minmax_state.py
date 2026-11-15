@@ -108,6 +108,19 @@ def test_c_scale_tracks_gated_excess():
     assert state.c_scale == 1.0  # (6+1)/12 < 1 → floor
 
 
+def test_no_floor_by_default():
+    state = CostMinmaxState(bound_source='reward')
+    assert state.penalty_floor is None
+    state.v_min, state.v_max = -80.0, 20.0
+    r_unsafe, r_raw, floor_active = state.current_penalty()
+    assert r_unsafe == r_raw == -100.0
+    assert not floor_active
+    assert state.scaled_penalty(0.0) == -100.0
+    restored = CostMinmaxState(penalty_floor=-50.0)
+    restored.load_state_dict(state.state_dict())
+    assert restored.penalty_floor is None
+
+
 def test_scaled_penalty_respects_floor():
     state = CostMinmaxState(penalty_floor=-12.0, cost_scale_floor=1.0, severity_cap=1.0)
     state.update(batch_r_min=-5.0, batch_r_max=5.0)
@@ -123,4 +136,5 @@ if __name__ == '__main__':
     test_scaled_penalty_just_past_threshold_is_the_gap()
     test_c_scale_tracks_gated_excess()
     test_scaled_penalty_respects_floor()
+    test_no_floor_by_default()
     print('OK: cost_minmax state tests passed')

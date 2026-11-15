@@ -129,9 +129,9 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
         if self.scale_penalty_by_cost:
             c_scale = self.minmax.effective_c_scale()
             severity = (excess / c_scale).clamp(max=self.minmax.severity_cap)
-            penalties = (-self.minmax.gap * (1.0 + severity)).clamp(
-                min=self.minmax.penalty_floor,
-            )
+            penalties = -self.minmax.gap * (1.0 + severity)
+            if self.minmax.penalty_floor is not None:
+                penalties = penalties.clamp(min=self.minmax.penalty_floor)
             gated_reward = torch.where(unsafe_mask, penalties.to(dtype=reward.dtype), reward)
         else:
             severity = torch.zeros_like(excess)

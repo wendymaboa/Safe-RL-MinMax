@@ -44,13 +44,13 @@ class CostMinmaxState:
 
     def __init__(
         self,
-        penalty_floor: float = -50.0,
+        penalty_floor: float | None = None,
         bound_source: str = 'reward',
         critic_warmup_steps: int = 100,
         cost_scale_floor: float = 1.0,
         severity_cap: float = 1.0,
     ) -> None:
-        if penalty_floor > 0:
+        if penalty_floor is not None and penalty_floor > 0:
             raise ValueError('penalty_floor must be non-positive.')
         if bound_source not in ('reward', 'reward_and_value'):
             raise ValueError("bound_source must be 'reward' or 'reward_and_value'.")
@@ -82,13 +82,22 @@ class CostMinmaxState:
         self.c_scale_excess_sum: float = 0.0
         self.c_scale_count: int = 0
 
+    def _apply_floor(self, value: float) -> float:
+        """Apply --penalty_floor when one is set; with no floor, return value unchanged."""
+        if self.penalty_floor is None:
+            return value
+        return max(value, self.penalty_floor)
+
+    def _floor_binds(self, value: float) -> bool:
+        return self.penalty_floor is not None and value < self.penalty_floor
+
     @property
     def r_unsafe_raw(self) -> float:
         return self.v_min - self.v_max
 
     @property
     def r_unsafe(self) -> float:
-        return max(self.r_unsafe_raw, self.penalty_floor)
+        return self._apply_floor(self.r_unsafe_raw)
 
     @property
     def gap(self) -> float:
@@ -104,13 +113,13 @@ class CostMinmaxState:
         return min(excess / self.effective_c_scale(), self.severity_cap)
 
     def scaled_penalty(self, excess: float) -> float:
-        """Per-sample replacement: −gap × (1 + severity), floored.
+        """Per-sample replacement: −gap × (1 + severity), floored only if a floor is set.
 
         Uses the pre-update bounds and the current ``c_scale``. A sample just
         past the threshold (excess → 0) still receives the full MinMax gap.
         """
         raw = -self.gap * (1.0 + self.severity(excess))
-        return max(raw, self.penalty_floor)
+        return self._apply_floor(raw)
 
     def _use_critic(self) -> bool:
         return (
@@ -121,8 +130,8 @@ class CostMinmaxState:
     def current_penalty(self) -> tuple[float, float, bool]:
         """Return (r_unsafe, r_unsafe_raw, floor_active) from pre-update bounds."""
         raw = self.r_unsafe_raw
-        floor_active = raw < self.penalty_floor
-        return max(raw, self.penalty_floor), raw, floor_active
+        floor_active = self._floor_binds(raw)
+        return self._apply_floor(raw), raw, floor_active
 
     def update(
         self,
@@ -146,7 +155,7 @@ class CostMinmaxState:
 
         self.total_steps += 1
         self.total_unsafe_triggers += n_unsafe
-        if self.r_unsafe_raw < self.penalty_floor:
+        if self._floor_binds(self.r_unsafe_raw):
             self.floor_active_steps += 1
 
         if adapt_cost_scale and n_unsafe > 0:
@@ -177,7 +186,8 @@ class CostMinmaxState:
     def load_state_dict(self, state: dict[str, Any]) -> None:
         self.v_min = float(state['v_min'])
         self.v_max = float(state['v_max'])
-        self.penalty_floor = float(state.get('penalty_floor', self.penalty_floor))
+        floor = state.get('penalty_floor', self.penalty_floor)
+        self.penalty_floor = None if floor is None else float(floor)
         self.bound_source = state.get('bound_source', self.bound_source)
         self.critic_warmup_steps = int(
             state.get('critic_warmup_steps', self.critic_warmup_steps),

@@ -127,7 +127,6 @@ deepspeed --num_gpus 2 --master_port 29546 \
 	--normalize_reward False \
 	--normalize_cost False \
 	--cost_threshold 0.0 \
-	--penalty_floor -50.0 \
 	--bound_source reward \
 	--scale_penalty_by_cost False \
 	--seed 42 \
