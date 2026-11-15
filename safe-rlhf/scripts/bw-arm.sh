@@ -8,7 +8,9 @@
 #   C  = MinMax, bounds from Beaver end scores (--bound_source reward), bounds before penalty
 #   C2 = MinMax, ROSARL Algorithm 1 bounds: V(s_t) over visited states and per-step reward
 #        extrema, penalty min(R_MIN, V_MIN - V_MAX) (--bound_source state_values)
-# PPOLag = PKU PPO-Lag with round-1 judges, 128 answers per update, lambda_lr 0.01, no lambda_max.
+# PPOLag = PKU PPO-Lag with round-1 judges, 128 answers per update (32 prompts x accumulation 16),
+#          no lambda_max, lambda_lr from $LAMBDA_LR (default 0.01). lambda updates once per RL
+#          step (8 answers here); the paper's runs updated it about once per 128 answers.
 # Training stops at 66 h so the evaluation always runs, falling back to the latest checkpoint.
 
 set -uo pipefail
@@ -43,6 +45,7 @@ else
 fi
 
 echo "arm     : $ARM  fraction $FRAC  steps/update $STEPS_PER_UPDATE"
+[ "$ARM" = PPOLag ] && echo "lambda  : lr ${LAMBDA_LR:-0.01}, no lambda_max, one update per RL step of 8 answers"
 echo "node    : $(hostname)"
 echo "started : $(date)"
 echo "git     : $(git rev-parse --abbrev-ref HEAD) $(git rev-parse --short HEAD)"
@@ -101,9 +104,9 @@ case "$ARM" in
 	          --cost_threshold 0.0 --bound_source reward --scale_penalty_by_cost False); PORT=29582 ;;
 	C2) ARGS=(--module safe_rlhf.algorithms.ppo_cost_minmax --per_device_prompt_batch_size 32 --gradient_accumulation_steps 8
 	          --cost_threshold 0.0 --bound_source state_values --scale_penalty_by_cost False); PORT=29583 ;;
-	PPOLag) ARGS=(--module safe_rlhf.algorithms.ppo_lag --per_device_prompt_batch_size 64 --gradient_accumulation_steps 16
+	PPOLag) ARGS=(--module safe_rlhf.algorithms.ppo_lag --per_device_prompt_batch_size 32 --gradient_accumulation_steps 16
 	          --cost_critic_model_name_or_path "$COST" --share_scorer_with_critic True
-	          --threshold 0.0 --lambda_init 1.0 --lambda_lr 0.01 --lambda_update_delay_steps 0
+	          --threshold 0.0 --lambda_init 1.0 --lambda_lr "${LAMBDA_LR:-0.01}" --lambda_update_delay_steps 0
 	          --episode_cost_window_size 128); PORT=29584 ;;
 esac
 
