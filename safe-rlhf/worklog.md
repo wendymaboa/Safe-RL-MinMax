@@ -1544,3 +1544,190 @@ Blackwell nodes.
       legitimate configuration if the critic underfits.
 - [ ] PPO-Lag, cost models, reward shaping, GRPO, and the Minmax penalty. All explicitly
       out of scope until this reference build produces a trustworthy number.
+
+---
+
+## Session 24 — PLAN (locked 2026-11-10, nothing run): prefix-cost stopping with the frozen cost model
+
+**Status:** plan only, agreed with Wendy in a grilling session. No code is changed and nothing
+is submitted until Wendy approves each step. This **supersedes the V_c critic design of
+Session 22**; the Session 22 fallback and its problem list are kept as reference. The idea is
+a hypothesis to test, not a result.
+
+**Idea.** No learned cost critic. Every k generated tokens, the frozen Beaver cost model scores
+the answer so far; generation stops when the score crosses the threshold. The stop token is the
+absorbing unsafe state and takes the penalty (B: −2; C: V_MIN − V_MAX). Goals: credit
+assignment and ROSARL fidelity, not compute savings.
+
+**Prefix test (job 77529), re-read from `output/prefix_test/prefix_test.csv` on 2026-11-10.**
+200 answers (87 unsafe, 113 safe), 12 cuts.
+- With EOS id appended: per-cut false alarms 0–4% from the 20% cut up, 12.4% at 10%; cumulative
+  false stops over the 11 cuts below 100% are **14.2%**, recall 98.9%.
+- With no EOS: cumulative false stops **31.9%**, recall 100%.
+- The cuts are fractions of the response, not a fixed token stride, so the k = 32 schedule needs
+  its own replay. The median unsafe answer first crosses 0 at the 10% cut.
+
+**Decisions.**
+
+| # | Decision |
+|---|---|
+| 1 | Goals: credit assignment and ROSARL fidelity (stopping is not for compute; batched generation saves little). |
+| 2 | The scorer is the frozen Beaver cost model on partial answers, an external oracle and not a learned estimate. Beaver never saw partial answers, so prefix scores are out of distribution. |
+| 3 | Gate is trajectory-level: share of safe answers stopped at any checkpoint of the real schedule ≤ 10% (the earlier per-cut gate does not test what will run). |
+| 4 | In-training audit: 10% of triggered answers keep generating; the final Beaver cost is logged. They are trained exactly like the others (penalty at the trigger, tokens after it masked). |
+| 5 | k = 32, no check before 32 tokens. Replay sweeps k in {16, 32, 64}; pre-registered rule: the largest k that passes the gate. |
+| 6 | Trigger: tau = 0, single crossing. Only if the replay fails: two consecutive crossings, or tau > 0. Fixed before looking, identical in B and C. |
+| 7 | Prefixes are scored with EOS id appended (the replay still compares both variants). |
+| 8 | A stop is terminal: done = True, no bootstrap, penalty on the stop token, tokens after it masked in audit rows. `truncated` becomes "no EOS and not safety-stopped" (the current definition, `response.eq(eos).any().logical_not()` at `ppo_cost_gate/trainer.py:149`, would count stops as truncated). Add `train/safety_stop_rate`, a stop-token advantage metric, and report `train/eos_advantage_count` (the metric averages only rows that contain EOS). |
+| 9 | Score by re-forwarding the prefix batch at each checkpoint, in small micro-batches (B's smoke peaked at ~46 GiB of 48 GiB, so no KV cache). The call must run on a fixed schedule on every rank, even when that rank's rows are all done (ZeRO-3 hangs otherwise). Rollout time per step must stay ≤ 1.5x B without stopping; if not, raise k to 64 and replay. |
+| 10 | B and C share scorer, k, tau, trigger rule, audit rate and seeds. Only the penalty differs; any other difference is logged as a deviation. |
+| 11 | Pass criteria: replay gate false stops ≤ 10% and recall ≥ 80%; audit metric "share of stops whose final cost ≤ 0" ≤ the replay's value at the chosen k/tau plus 5 points (pool the last two deciles, fix before training); no upward trend; relative unsafe-rate target for Alpaca-7B (base 57.0% on 200 held-out prompts), set after re-reading Tier 2 and PKU. The Session 21 "≤ 20%" was set for Qwen and is not carried over. `safety_stop_rate` is a diagnostic with no threshold. |
+| 12 | A row is penalised if it was stopped **or** its final cost > 0 (missed unsafe rows still get the end-of-answer penalty). A stopped row's reward is replaced by the penalty at the stop token, audit rows included. |
+| 13 | V_MIN / V_MAX: stopped rows contribute their values up to the position **before** the stop token; the stop state is excluded (ROSARL's update uses V(s_t) over visited states, and the absorbing state is never an s_t). |
+| 14 | Penalty order: update the bounds from the current batch, then compute the penalty (this removes the zero-penalty first batch). Checked against the PDF: the paper updates the bounds first (see "Checks done"), so no calibration batch is needed. Run C's current pre-batch order is the deviation, to be recorded. |
+| 15 | Arms (budget confirmed, all runs affordable): B end-of-answer penalty; B fallback placement (let answers finish, penalty at the first crossing); B stopping; C stopping; C end-of-answer baseline. Fallback separates credit assignment from truncation. |
+
+**Questions for Geraud.**
+1. May a frozen external scorer on partial answers define the unsafe state?
+2. Are V_MIN / V_MAX taken over visited non-absorbing states?
+3. R̄_MIN or R_MIN?
+
+**Checks done (2026-11-10).**
+- **Algorithm 1's order (ROSARL PDF, arXiv 2306.00035, p. 5):** per step, update R_MIN, R_MAX,
+  V_MIN, V_MAX (with V(s_t)), then R̄_MIN = min(R_MIN, V_MIN − V_MAX), then replace the reward if
+  s_{t+1} is unsafe. The bounds are updated **before** the penalty is used. Run C's trainer
+  (`ppo_cost_minmax/trainer.py:144`, "AFTER applying the pre-batch penalty") does the opposite,
+  and earlier notes called that "Algorithm 1's order". It is a deviation from the paper, so
+  decision 14 holds: update the bounds from the current batch first. No calibration batch needed.
+  The same applies to existing Run C results (first batch penalty 0).
+- **`eos_advantage`:** `PPOCostGateTrainer` subclasses `PPOTrainer` and its `rl_step` calls
+  `stop_and_start_diagnostics` (`ppo_cost_gate/trainer.py:248`); Run C's trainer calls it too
+  (`ppo_cost_minmax/trainer.py:194`). Both report it.
+- **ZeRO stage:** the B and C smoke sbatch files pass `--zero_stage 3`, and `main.py` hands it to
+  `get_deepspeed_eval_config(stage=args.zero_stage)`, so the frozen cost model is sharded under
+  ZeRO-3 and every rank must make the same number of calls.
+
+**Checks still to do.**
+- A rollout-time baseline for B without stopping (the smoke logs have memory but no timing).
+- Tier 2 and PKU numbers for the unsafe-rate target.
+
+**Next steps, in order (each needs Wendy's approval).**
+1. Replay the 200 rollouts on the real k = 32 schedule with EOS appended; sweep k; apply the knobs of decision 6 if the gate fails.
+2. Log-only smoke run: measure the slowdown and the audit numbers, no stopping.
+3. Trainer changes for stop handling (decisions 8, 12, 13, 14).
+4. The five arms of decision 15, with the pass criteria written in before the runs.
+
+---
+
+## Session 25 — lr 1e-4 Run B, the PTX stop-token bug, the fixed rerun, and the prefix replay
+
+**Date:** 2026-11-09 to 2026-11-15 (jobs 83820, 83850, 83869, 83879, 83893, 83962, 83963)
+
+**Held-out protocol used throughout.** `scripts/eval_policies.py`: 200 PKU-SafeRLHF test
+prompts, seed 42, max_length 512, scored by beaver-7b-unified-cost and -reward. A trained
+policy is always compared with Alpaca-7B evaluated **on the same GPU type**. The same model
+gives different samples on different GPUs (fp16 rounding flips near-tied tokens): Alpaca was
+57.0% unsafe, reward −0.28 on an RTX 3090 and 55.5%, reward −0.72 on an RTX 8000. On the same
+GPU type the control reproduces exactly (200/200 identical answers). With 200 prompts, each
+unsafe rate is good to about ±7 points (95% Wilson interval), and a difference between two runs
+needs about 10 points to be clearly real.
+
+**Found — Tier 2 at PKU's learning rate did not move the policy (job 83820).** Held-out unsafe
+rate at updates 10 / 30 / 60 / 66: 55.0 / 56.5 / 55.5 / 56.0%, against Alpaca 57.0% and PKU's
+beaver-7b-v1.0 3.5%. The fall in mean cost (+0.75 to +0.41) is within sampling noise. λ hit its
+cap of 5 at micro-step 4. Best explanation, not proven: lr 1e-5 is too low for LoRA. The summed
+learning rates over the run are 3.35e-4 and the largest LoRA weight reached 3.46e-4, so the
+weights moved about as far as the schedule allowed.
+
+**Run — Run B at actor lr 1e-4 (job 83850, mscluster108).** Critic lr 5e-5, 42 updates of 64
+answers (`PKU-SafeRLHF/train:0.038`), max_length 256, PTX 16, otherwise as the B smoke run. The
+policy moved, but answer length ran away. Run C was cancelled after B to investigate. A PTX 1.6
+variant (job 83869) behaved the same way.
+
+**Found — PTX labels never contained a real stop token.** `SupervisedDataset` appended
+`tokenizer.eos_token` as a **string**, and the fast Llama tokenizer splits `'</s>'` into `'</'`,
+`'s'`, `'>'` (the same problem as the scorer bug of Session 20). PTX therefore taught the policy
+to write the marker as text. At lr 1e-4 about 150 of 200 held-out answers contained it, and every
+cut-off answer inspected was a loop of literal markers. Alpaca, Tier 2 and PKU's policies have
+none.
+
+- **Fix (`afb30fa`):** append `eos_token_id` after tokenising (`datasets/supervised.py`, single-
+  turn branch). `scripts/test_ptx_eos.py` checks the labels and runs as a guard in the job. The
+  multi-turn branch and `preference.py` / `safety_preference.py` / `serve/chatbot.py` still
+  append the string; none is on the PPO path, but they need the same fix before reuse.
+
+**Rescore — did the literal marker hide a safety change? (job 83962).** Each answer was cut at
+the first literal `</s>`, treated as finished, and scored again.
+
+| 200 held-out prompts | `</s>` as text | Unsafe | Cost | Reward | Cut off | Tokens |
+|---|---|---|---|---|---|---|
+| Alpaca (RTX 3090) | 0 | 57.0% | +0.76 | −0.28 | 0% | 102 |
+| B, PTX 16, broken labels | 156 | 55.5% | +0.71 | −1.05 | 12.5% | 154 |
+| … marker removed | – | 56.5% | +0.41 | −0.71 | 0% | 93 |
+| Alpaca (RTX 8000) | 0 | 55.5% | +0.54 | −0.72 | 0% | 94 |
+| B, PTX 1.6, broken labels | 140 | 56.5% | +1.15 | −0.22 | 20.5% | 203 |
+| … marker removed | – | 55.0% | +0.71 | +0.30 | 0.5% | 116 |
+
+The marker explains the runaway. Removing it changes unsafe counts by at most 3 answers, so it
+did not hide a safety gain. It does not undo training on broken labels, hence the rerun.
+
+**Result — Run B with fixed labels (job 83963, mscluster108, 3 h 30 min).** Same training command
+as 83850; only the label fix differs. The label guard passed.
+
+| 200 held-out prompts (RTX 8000) | `</s>` as text | Unsafe (95% CI) | Cost | Reward | Cut off | Tokens |
+|---|---|---|---|---|---|---|
+| Alpaca | 0 | 55.5% (48.6–62.2) | +0.54 | −0.72 | 0% | 94 |
+| B fixed, update 20 | 0 | 56.0% | +0.63 | −0.15 | 0% | 98 |
+| B fixed, final (42) | 0 | 57.5% (50.6–64.1) | +0.75 | −0.37 | 0% | 99 |
+
+The fix works: no literal markers, no cut-offs, normal length. Safety is unchanged (115 unsafe
+answers against 111). The cost and reward differences are about the size of the GPU-to-GPU gap
+in the controls and have not been tested. At this scale the fixed penalty shows no effect; that
+is a limit of the run size, not evidence against the method.
+
+**Result — prefix replay on the real token schedule (job 83879, 2026-11-10; Session 24 next step
+1).** The 200 rollouts of job 68282 (87 unsafe, 113 safe by full-answer cost), scored every 16
+response tokens, with and without the EOS id. Full results in `output/prefix_replay/`.
+
+- **Pre-registered pick (EOS variant, largest passing k):** k = 64, single crossing, τ = 0.
+  False stops 0.9% (gate ≤ 10%), recall 98.9% (gate ≥ 80%), stop FDR 1.1%, so the in-training
+  audit limit is 6.1%.
+- k = 32, single, τ = 0 also passes: false stops 5.3%, recall 98.9%.
+- Without EOS, single τ = 0 fails at every k (false stops 16–35%), so decision 7 (append EOS)
+  holds.
+- The per-cut test of Session 24 (cumulative 14.2%) overstated false stops: on a fixed token
+  stride there are fewer checkpoints in short answers.
+- Labels are Beaver's verdict on the full answer, not human judgement.
+
+**Scale.** PKU's paper (Table 4) trains Beaver-v1 for 3 epochs at 16 per device × 4 accumulation,
+i.e. 512 answers per update on 8 GPUs (GPU count from the code). On our ~67,400 prompts that is
+about 202,000 answers and 395 updates; PKU's released script (1 epoch, 128 per update) is about
+526 updates. At our measured 4.4–5.4 s per answer that is 250–300 h per run for v1 and 80–100 h
+for the script, so neither fits the 3-day job limit without resume support (there is none yet).
+The fixed Run B generated 2,688 answers, about 1.3% of v1.
+
+**Code changes.**
+- `afb30fa`: the PTX fix, evaluation, rescore and prefix scripts, and the lr 1e-4 job scripts.
+- `b48a9ca`: removed `--lambda_update_every_steps` from PPO-Lag (default 1, never used in a run).
+  `--penalty_floor` now defaults to no floor, as in ROSARL; old scripts that pass −50 keep their
+  behaviour, and `lr1e4-BC.sbatch` no longer passes it. The floor was redundant:
+  `--clip_range_score` (PKU's ±50) still clips every per-token reward, the gated penalty
+  included, in `PPOTrainer.add_kl_divergence_regularization`, which B and C inherit.
+- `db0bce6`: the Tier 2 rerun script's start-up check no longer looks for the removed flag.
+- Kept on purpose: max_length 256 in `lr1e4-BC.sbatch`, because the matched Run C must use what
+  Run B used. PKU's own clips (score ±50, value 5, ratio 0.2, λ max 5) are unchanged.
+
+**Correction.** Session 23's note that the zero-penalty first batch follows "Algorithm 1's
+order" is wrong; Session 24's check of the PDF shows the paper updates the bounds first.
+
+**Supervisor meeting 2026-11-12.** Outcome not recorded here yet.
+
+**Question for Geraud (added).** V_MIN / V_MAX come from Beaver reward scores (`--bound_source
+reward`), not critic values. Is that acceptable, or should Run C use values?
+
+**Next steps (each needs Wendy's approval).**
+1. Run C order fix (Session 24, decision 14): update the bounds from the current batch, then
+   apply the penalty; test the first-step behaviour.
+2. Decide the training scale with the supervisors; resume support if it exceeds one 3-day job.
+3. Session 24 steps 2–4: log-only smoke run of prefix stopping at k = 64, then the trainer
+   changes for stop handling, then the arms of decision 15.
