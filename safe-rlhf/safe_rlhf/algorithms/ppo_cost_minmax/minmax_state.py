@@ -29,9 +29,10 @@ threshold, without changing the units:
 MinMax gap; a worse reply can go as far as ``−2 · gap`` when ``severity_cap=1``.
 
 The detector itself lives outside this class — both runs fire on
-``cost > threshold``. This module (1) returns the current self-calibrated
-penalty from pre-batch bounds, (2) expands those bounds from the current
-batch's reward scores, and (3) optionally tracks the cost-excess scale.
+``cost > threshold``. This module (1) expands the bounds from the current
+batch's reward scores, (2) returns the self-calibrated penalty from the updated
+bounds (Algorithm 1 order: update first, then penalise), and (3) optionally
+tracks the cost-excess scale.
 """
 
 from __future__ import annotations
@@ -115,7 +116,7 @@ class CostMinmaxState:
     def scaled_penalty(self, excess: float) -> float:
         """Per-sample replacement: −gap × (1 + severity), floored only if a floor is set.
 
-        Uses the pre-update bounds and the current ``c_scale``. A sample just
+        Uses the current bounds and ``c_scale``; call after ``update``. A sample just
         past the threshold (excess → 0) still receives the full MinMax gap.
         """
         raw = -self.gap * (1.0 + self.severity(excess))
@@ -128,7 +129,7 @@ class CostMinmaxState:
         )
 
     def current_penalty(self) -> tuple[float, float, bool]:
-        """Return (r_unsafe, r_unsafe_raw, floor_active) from pre-update bounds."""
+        """Return (r_unsafe, r_unsafe_raw, floor_active) from the current bounds (call after update)."""
         raw = self.r_unsafe_raw
         floor_active = self._floor_binds(raw)
         return self._apply_floor(raw), raw, floor_active
@@ -143,7 +144,7 @@ class CostMinmaxState:
         excess_sum: float = 0.0,
         adapt_cost_scale: bool = False,
     ) -> None:
-        """Expand bounds from this batch. Call AFTER applying the pre-batch penalty."""
+        """Expand bounds from this batch. Call BEFORE computing the penalty (Algorithm 1)."""
         lo = batch_r_min
         hi = batch_r_max
         if self._use_critic() and batch_v_min is not None and batch_v_max is not None:

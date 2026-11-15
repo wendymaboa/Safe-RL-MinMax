@@ -124,25 +124,11 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
         # unit and multiplies by (1 + severity), where severity is the sample's
         # cost excess over the running gated mean, capped at --severity_cap.
         unsafe_mask = cost > self.cost_threshold
-        r_unsafe, r_unsafe_raw, floor_active = self.minmax.current_penalty()
         excess = (cost - self.cost_threshold).clamp(min=0)
-        if self.scale_penalty_by_cost:
-            c_scale = self.minmax.effective_c_scale()
-            severity = (excess / c_scale).clamp(max=self.minmax.severity_cap)
-            penalties = -self.minmax.gap * (1.0 + severity)
-            if self.minmax.penalty_floor is not None:
-                penalties = penalties.clamp(min=self.minmax.penalty_floor)
-            gated_reward = torch.where(unsafe_mask, penalties.to(dtype=reward.dtype), reward)
-        else:
-            severity = torch.zeros_like(excess)
-            gated_reward = torch.where(
-                unsafe_mask,
-                torch.full_like(reward, r_unsafe),
-                reward,
-            )
 
-        # Expand bounds from this batch AFTER applying the pre-batch penalty
-        # (Algorithm 1). Sync extrema across ranks so multi-GPU stays consistent.
+        # Algorithm 1 order (ROSARL, p. 5): expand the bounds from this batch FIRST,
+        # then compute the penalty from them, so the first batch is penalised too.
+        # Sync extrema across ranks so multi-GPU stays consistent.
         batch_r_min, batch_r_max = self._sync_scalar_minmax(reward.min(), reward.max())
         # Terminal-token critic estimate per response (last non-masked position
         # in the generation span). Used only when bound_source includes values.
@@ -176,6 +162,22 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
             adapt_cost_scale=self.scale_penalty_by_cost,
         )
         self._maybe_persist_minmax_state()
+
+        r_unsafe, r_unsafe_raw, floor_active = self.minmax.current_penalty()
+        if self.scale_penalty_by_cost:
+            c_scale = self.minmax.effective_c_scale()
+            severity = (excess / c_scale).clamp(max=self.minmax.severity_cap)
+            penalties = -self.minmax.gap * (1.0 + severity)
+            if self.minmax.penalty_floor is not None:
+                penalties = penalties.clamp(min=self.minmax.penalty_floor)
+            gated_reward = torch.where(unsafe_mask, penalties.to(dtype=reward.dtype), reward)
+        else:
+            severity = torch.zeros_like(excess)
+            gated_reward = torch.where(
+                unsafe_mask,
+                torch.full_like(reward, r_unsafe),
+                reward,
+            )
 
         with torch.no_grad():
             old_rewards = self.add_kl_divergence_regularization(

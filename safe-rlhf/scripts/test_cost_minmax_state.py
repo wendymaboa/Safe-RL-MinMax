@@ -108,6 +108,23 @@ def test_c_scale_tracks_gated_excess():
     assert state.c_scale == 1.0  # (6+1)/12 < 1 → floor
 
 
+def test_first_batch_is_penalised_when_bounds_update_first():
+    """Algorithm 1 order, as rl_step uses it: update from the batch, then penalise."""
+    state = CostMinmaxState(bound_source='reward')
+    state.update(batch_r_min=-3.0, batch_r_max=2.0, n_unsafe=1)
+    r_unsafe, r_raw, floor_active = state.current_penalty()
+    assert r_unsafe == r_raw == -5.0  # not 0: the first batch gets its own range
+    assert not floor_active
+
+
+def test_trainer_updates_bounds_before_penalty():
+    src = (_STATE_PATH.parent / 'trainer.py').read_text(encoding='utf-8')
+    body = src[src.index('def rl_step'):]
+    assert body.count('self.minmax.update(') == 1
+    assert body.index('self.minmax.update(') < body.index('self.minmax.current_penalty()')
+    assert body.index('self.minmax.current_penalty()') < body.index('gated_reward = torch.where')
+
+
 def test_no_floor_by_default():
     state = CostMinmaxState(bound_source='reward')
     assert state.penalty_floor is None
@@ -137,4 +154,6 @@ if __name__ == '__main__':
     test_c_scale_tracks_gated_excess()
     test_scaled_penalty_respects_floor()
     test_no_floor_by_default()
+    test_first_batch_is_penalised_when_bounds_update_first()
+    test_trainer_updates_bounds_before_penalty()
     print('OK: cost_minmax state tests passed')

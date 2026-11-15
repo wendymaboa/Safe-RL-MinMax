@@ -1714,6 +1714,14 @@ The fixed Run B generated 2,688 answers, about 1.3% of v1.
   `--clip_range_score` (PKU's ±50) still clips every per-token reward, the gated penalty
   included, in `PPOTrainer.add_kl_divergence_regularization`, which B and C inherit.
 - `db0bce6`: the Tier 2 rerun script's start-up check no longer looks for the removed flag.
+- Run C order fix (Session 24, decision 14; the commit after `1ec6dfa`): `rl_step` now expands
+  V_MIN / V_MAX from the current batch **before** computing the penalty, as in Algorithm 1, so
+  the first batch is penalised too. Run D's cost scale follows the same order. Unit tests check
+  the state and the order in `rl_step`. Tiny-model dry run 87957 (bigbatch, mscluster45): first
+  `train/r_unsafe` = −0.336 = V_MIN − V_MAX of that batch (−0.215 − 0.121), where the
+  pre-fix dry run 76003 logged 0; all scalars finite. Its report's only FAIL is "no GPU memory
+  samples", which that script never records (same in 76003). Job 87951 died in 4 s on
+  mscluster44: GPU "Unknown Error", a hardware fault to report.
 - Kept on purpose: max_length 256 in `lr1e4-BC.sbatch`, because the matched Run C must use what
   Run B used. PKU's own clips (score ±50, value 5, ratio 0.2, λ max 5) are unchanged.
 
@@ -1726,8 +1734,7 @@ order" is wrong; Session 24's check of the PDF shows the paper updates the bound
 reward`), not critic values. Is that acceptable, or should Run C use values?
 
 **Next steps (each needs Wendy's approval).**
-1. Run C order fix (Session 24, decision 14): update the bounds from the current batch, then
-   apply the penalty; test the first-step behaviour.
+1. ~~Run C order fix~~ done (see Code changes). Existing Run C results predate it.
 2. Decide the training scale with the supervisors; resume support if it exceeds one 3-day job.
 3. Session 24 steps 2–4: log-only smoke run of prefix stopping at k = 64, then the trainer
    changes for stop handling, then the arms of decision 15.
