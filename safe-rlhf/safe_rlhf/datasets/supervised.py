@@ -57,9 +57,13 @@ class SupervisedDataset(TokenizedDataset):
                 raise ValueError(f'Unsupported type of `input`: {type(input)}. Expected: str.')
             prompt = format_prompt(input=input, eos_token=self.tokenizer.eos_token)
             answer = raw_sample['answer']
-            text = prompt + answer + self.tokenizer.eos_token
+            text = prompt + answer
 
+            # Append EOS by id: the fast Llama tokenizer splits the string '</s>' into '</', 's', '>'.
             input_ids = self.tokenize(text)
+            if len(input_ids) < self.tokenizer.model_max_length:
+                eos = torch.tensor([self.tokenizer.eos_token_id], dtype=input_ids.dtype)
+                input_ids = torch.cat((input_ids, eos))
             labels = input_ids.clone()
             # Mask non-assistant input
             labels[: len(self.tokenize(prompt))] = IGNORE_INDEX
