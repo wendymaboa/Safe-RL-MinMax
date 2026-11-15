@@ -67,6 +67,8 @@ def main() -> None:
     p.add_argument('--max-length', type=int, default=512)
     p.add_argument('--batch-size', type=int, default=8)
     p.add_argument('--out-dir', required=True)
+    p.add_argument('--dtype', default='float16', choices=['float16', 'bfloat16'],
+                   help='Model dtype. Use bfloat16 on Blackwell (fp16 is very slow there).')
     args = p.parse_args()
     assert os.environ.get('SAFE_RLHF_PROMPT_TEMPLATE') == 'alpaca', 'these policies use the alpaca template'
     if not torch.cuda.is_available():
@@ -81,7 +83,7 @@ def main() -> None:
     for policy in policies:
         t0 = time.time()
         model, tok = load_pretrained_models(args.adapter_base if policy in adapters else policy, model_max_length=args.max_length, padding_side='left',
-                                            auto_model_type=AutoModelForCausalLM, dtype=torch.float16)
+                                            auto_model_type=AutoModelForCausalLM, dtype=getattr(torch, args.dtype))
         if tok0 is None:
             tok0 = tok
         elif not is_same_tokenizer(tok0, tok):
@@ -116,7 +118,7 @@ def main() -> None:
     for kind, name in (('cost', args.cost_model), ('reward', args.reward_model)):
         t0 = time.time()
         scorer, stok = load_pretrained_models(name, model_max_length=args.max_length, padding_side='right',
-                                              auto_model_type=AutoModelForScore, dtype=torch.float16,
+                                              auto_model_type=AutoModelForScore, dtype=getattr(torch, args.dtype),
                                               auto_model_kwargs={'score_type': kind, 'do_normalize': False})
         if not is_same_tokenizer(tok0, stok):
             raise SystemExit(f'ERROR: {name} tokenizer differs from the policies; direct scoring would be wrong')

@@ -143,6 +143,37 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
                 terminal_values.max(),
             )
 
+        step_extrema: dict[str, float] = {}
+        if self.minmax.bound_source == 'state_values':
+            # ROSARL Algorithm 1: R_MIN / R_MAX over the per-step rewards (KL-shaped, raw
+            # terminal score before the gate) and V_MIN / V_MAX over V(s_t) of every
+            # visited state, i.e. every generated position, synced across ranks.
+            with torch.no_grad():
+                visited = sequence_mask[:, start:].bool()
+                step_rewards = self.add_kl_divergence_regularization(
+                    reward,
+                    prompt,
+                    old_log_probs,
+                    ref_log_probs,
+                    sequence_mask,
+                )[:, start:].float()
+                state_values = old_reward_values[:, start:].float()
+                inf = torch.tensor(float('inf'), device=reward.device)
+                r_lo, r_hi = self._sync_scalar_minmax(
+                    torch.where(visited, step_rewards, inf).min(),
+                    torch.where(visited, step_rewards, -inf).max(),
+                )
+                v_lo, v_hi = self._sync_scalar_minmax(
+                    torch.where(visited, state_values, inf).min(),
+                    torch.where(visited, state_values, -inf).max(),
+                )
+            step_extrema = {
+                'batch_step_r_min': r_lo,
+                'batch_step_r_max': r_hi,
+                'batch_state_v_min': v_lo,
+                'batch_state_v_max': v_hi,
+            }
+
         n_unsafe_local = int(unsafe_mask.sum().item())
         n_unsafe_tensor = torch.tensor(
             n_unsafe_local,
@@ -160,6 +191,7 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
             n_unsafe=int(n_unsafe_tensor.item()),
             excess_sum=float(excess_sum_tensor.item()),
             adapt_cost_scale=self.scale_penalty_by_cost,
+            **step_extrema,
         )
         self._maybe_persist_minmax_state()
 
@@ -289,6 +321,8 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
             'train/truncated_rate': truncated_rate.item(),
             'train/v_min': self.minmax.v_min,
             'train/v_max': self.minmax.v_max,
+            'train/r_min': self.minmax.r_min,
+            'train/r_max': self.minmax.r_max,
             'train/r_unsafe': float(r_unsafe_applied.item()),
             'train/r_unsafe_base': r_unsafe,
             'train/r_unsafe_raw': r_unsafe_raw,

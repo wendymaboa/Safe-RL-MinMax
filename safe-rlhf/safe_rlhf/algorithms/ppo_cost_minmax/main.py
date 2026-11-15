@@ -164,11 +164,13 @@ def parse_arguments() -> argparse.Namespace:
         '--bound_source',
         type=str,
         default='reward',
-        choices=['reward', 'reward_and_value'],
+        choices=['reward', 'reward_and_value', 'state_values'],
         help=(
             'What expands V_MIN / V_MAX each step. "reward" uses reward-model end scores '
             'only (Phase 1\'s stable default). "reward_and_value" also folds in the '
-            'terminal critic estimate after --critic_warmup_steps.'
+            'terminal critic estimate after --critic_warmup_steps. state_values follows '
+            'ROSARL Algorithm 1: V_MIN / V_MAX over V(s_t) of every visited state, R_MIN / '
+            'R_MAX over per-step rewards, penalty min(R_MIN, V_MIN - V_MAX), no warm-up.'
         ),
     )
     training_parser.add_argument(
