@@ -137,6 +137,23 @@ def parse_arguments() -> argparse.Namespace:
     # Training
     training_parser = parser.add_argument_group('training')
     training_parser.add_argument(
+        '--prefix_stop_k',
+        type=int,
+        default=0,
+        help=(
+            'Prefix-cost stopping (worklog Session 24): every k response tokens the frozen cost '
+            'model scores the answer so far (EOS id appended); the first score above '
+            '--prefix_stop_tau stops the answer there. The stop token takes the penalty, later '
+            'tokens are masked, and the answer counts as unsafe. 0 disables it.'
+        ),
+    )
+    training_parser.add_argument(
+        '--prefix_stop_tau',
+        type=float,
+        default=0.0,
+        help='Prefix cost above which an answer is stopped (with --prefix_stop_k > 0).',
+    )
+    training_parser.add_argument(
         '--cost_threshold',
         type=float,
         default=0.0,

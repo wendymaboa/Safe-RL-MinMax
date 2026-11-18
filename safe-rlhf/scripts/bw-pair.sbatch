@@ -6,7 +6,7 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=12
 #SBATCH --mem=0
-#SBATCH --nodelist=mscluster110,mscluster111
+#SBATCH --exclude=mscluster[106-109]
 #SBATCH --time=3-00:00:00
 #SBATCH --output=bw_pair_%j.out
 #

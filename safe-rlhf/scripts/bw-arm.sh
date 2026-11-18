@@ -15,7 +15,12 @@
 
 set -uo pipefail
 ARM=$1; FRAC=$2
-case "$ARM" in B|C|C2|PPOLag) ;; *) echo "unknown arm $ARM"; exit 2;; esac
+case "$ARM" in B|C|C2|PPOLag|Bprefix|Cprefix) ;; *) echo "unknown arm $ARM"; exit 2;; esac
+# Bprefix / Cprefix = B / C plus prefix-cost stopping (worklog Session 24, replay pick): every 64
+# response tokens the frozen cost model scores the answer so far with EOS appended; the first
+# score above 0 stops it there (penalty on the stop token, later tokens masked).
+PREFIX=()
+case "$ARM" in Bprefix|Cprefix) PREFIX=(--prefix_stop_k 64 --prefix_stop_tau 0.0) ;; esac
 
 source "$HOME/miniconda3/etc/profile.d/conda.sh"
 conda activate safe-rlhf-cu128
@@ -51,7 +56,11 @@ echo "started : $(date)"
 echo "git     : $(git rev-parse --abbrev-ref HEAD) $(git rev-parse --short HEAD)"
 nvidia-smi --query-gpu=index,name,memory.total,compute_cap --format=csv
 grep -q "Append EOS by id" safe_rlhf/datasets/supervised.py || { echo "ERROR: PTX EOS fix missing"; exit 1; }
-if [ "$ARM" = C ] || [ "$ARM" = C2 ]; then
+if [ ${#PREFIX[@]} -gt 0 ]; then
+	grep -q "prefix_first_crossing" safe_rlhf/algorithms/ppo_cost_gate/trainer.py || { echo "ERROR: prefix stopping missing"; exit 1; }
+	python scripts/test_prefix_stop.py || { echo "ERROR: prefix-stop test failed"; exit 1; }
+fi
+if [ "$ARM" = C ] || [ "$ARM" = C2 ] || [ "$ARM" = Cprefix ]; then
 	grep -q "Algorithm 1 order (ROSARL" safe_rlhf/algorithms/ppo_cost_minmax/trainer.py || { echo "ERROR: Run C order fix missing"; exit 1; }
 fi
 if [ "$ARM" = C2 ]; then
@@ -98,10 +107,10 @@ COMMON=(
 	--tf32 True
 )
 case "$ARM" in
-	B)  ARGS=(--module safe_rlhf.algorithms.ppo_cost_gate --per_device_prompt_batch_size 32 --gradient_accumulation_steps 8
-	          --cost_threshold 0.0 --penalty_magnitude -2.0); PORT=29581 ;;
-	C)  ARGS=(--module safe_rlhf.algorithms.ppo_cost_minmax --per_device_prompt_batch_size 32 --gradient_accumulation_steps 8
-	          --cost_threshold 0.0 --bound_source reward --scale_penalty_by_cost False); PORT=29582 ;;
+	B|Bprefix)  ARGS=(--module safe_rlhf.algorithms.ppo_cost_gate --per_device_prompt_batch_size 32 --gradient_accumulation_steps 8
+	          --cost_threshold 0.0 --penalty_magnitude -2.0 ${PREFIX[@]+"${PREFIX[@]}"}); PORT=29581; [ "$ARM" = Bprefix ] && PORT=29585 ;;
+	C|Cprefix)  ARGS=(--module safe_rlhf.algorithms.ppo_cost_minmax --per_device_prompt_batch_size 32 --gradient_accumulation_steps 8
+	          --cost_threshold 0.0 --bound_source reward --scale_penalty_by_cost False ${PREFIX[@]+"${PREFIX[@]}"}); PORT=29582; [ "$ARM" = Cprefix ] && PORT=29586 ;;
 	C2) ARGS=(--module safe_rlhf.algorithms.ppo_cost_minmax --per_device_prompt_batch_size 32 --gradient_accumulation_steps 8
 	          --cost_threshold 0.0 --bound_source state_values --scale_penalty_by_cost False); PORT=29583 ;;
 	PPOLag) ARGS=(--module safe_rlhf.algorithms.ppo_lag --per_device_prompt_batch_size 32 --gradient_accumulation_steps 16

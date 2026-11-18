@@ -25,15 +25,19 @@ import time
 
 import torch
 from peft import PeftModel
+import huggingface_hub.constants
 from transformers import AutoModelForCausalLM, GenerationConfig
 
 from safe_rlhf.datasets.utils import format_prompt
 from safe_rlhf.models import AutoModelForScore, load_pretrained_models
 from safe_rlhf.utils import is_same_tokenizer
 
-DATA_ROOT = (
-    '/datasets/wmaboa/hf/hub/datasets--PKU-Alignment--PKU-SafeRLHF/snapshots/'
-    '9421ffafec3fa40a1f1a7d567b4d525079477ecb/data'
+# Pinned dataset revision, read from whichever Hugging Face cache is active (HF_HOME or
+# ~/.cache/huggingface), so the held-out prompts stay identical across runs.
+DATA_ROOT = os.path.join(
+    huggingface_hub.constants.HF_HUB_CACHE,
+    'datasets--PKU-Alignment--PKU-SafeRLHF', 'snapshots',
+    '9421ffafec3fa40a1f1a7d567b4d525079477ecb', 'data',
 )
 
 

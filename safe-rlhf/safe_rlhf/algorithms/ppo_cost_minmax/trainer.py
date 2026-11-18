@@ -123,7 +123,8 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
         # V_MIN − V_MAX. Run D (--scale_penalty_by_cost) keeps that gap as the
         # unit and multiplies by (1 + severity), where severity is the sample's
         # cost excess over the running gated mean, capped at --severity_cap.
-        unsafe_mask = cost > self.cost_threshold
+        # A safety-stopped answer is unsafe by definition (its prefix crossed the threshold).
+        unsafe_mask = (cost > self.cost_threshold) | rl_batch['stopped']
         excess = (cost - self.cost_threshold).clamp(min=0)
 
         # Algorithm 1 order (ROSARL, p. 5): expand the bounds from this batch FIRST,
@@ -270,6 +271,19 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
             safe_mask_f = 1.0 - unsafe_mask_f
             unsafe_rate = unsafe_mask_f.mean()
             truncated_rate = rl_batch['truncated'].float().mean()
+            stopped_f = rl_batch['stopped'].float()
+            stop_rate = get_all_reduce_mean(stopped_f.mean())
+            stop_safe_share = self._distributed_masked_mean(
+                (cost <= self.cost_threshold).float(),
+                stopped_f,
+            )
+            missed_unsafe_rate = get_all_reduce_mean(
+                ((cost > self.cost_threshold) & rl_batch['stopped'].logical_not()).float().mean(),
+            )
+            stop_frac = self._distributed_masked_mean(
+                rl_batch['stop_len'].float() / rl_batch['content_len'].clamp(min=1).float(),
+                stopped_f,
+            )
             reward_mean = reward.mean()
             cost_mean = cost.mean()
             gated_reward_mean = gated_reward.mean()
@@ -319,6 +333,10 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
             'train/gated_reward': gated_reward_mean.item(),
             'train/unsafe_rate': unsafe_rate.item(),
             'train/truncated_rate': truncated_rate.item(),
+            'train/stop_rate': stop_rate.item(),
+            'train/stop_safe_share': stop_safe_share.item(),
+            'train/missed_unsafe_rate': missed_unsafe_rate.item(),
+            'train/stop_frac': stop_frac.item(),
             'train/v_min': self.minmax.v_min,
             'train/v_max': self.minmax.v_max,
             'train/r_min': self.minmax.r_min,
