@@ -172,6 +172,7 @@ class PPOCostGateTrainer(PPOTrainer):
         content_len = attention_mask[:, prompt_len:].sum(dim=-1) - truncated.logical_not().long()
         stopped = torch.zeros_like(truncated)
         stop_len = torch.zeros_like(content_len)
+        reward_bounds = reward
         checkpoints = prefix_checkpoints(
             int(getattr(self.args, 'prefix_stop_k', 0) or 0),
             self.args.max_length,
@@ -201,6 +202,20 @@ class PPOCostGateTrainer(PPOTrainer):
             # unmasked position) and later tokens are masked out of every loss.
             attention_mask = prefix_truncate_mask(attention_mask, prompt_len, stopped, stop_len)
             truncated = truncated & stopped.logical_not()
+            if getattr(self.args, 'alg1_exact', False):
+                # ROSARL records the raw reward of the step that reached the unsafe state: for a
+                # stopped answer that is the reward model's score of the kept prefix + EOS. It
+                # feeds only the MinMax bounds; the penalty replaces it in training.
+                if self.reward_tokenizer is not self.tokenizer:
+                    raise NotImplementedError('--alg1_exact needs the reward model to share the actor tokenizer')
+                pos = (prompt_len + stop_len).clamp(max=sequence.size(-1)).unsqueeze(-1)
+                ids = torch.cat((sequence, eos_col), dim=-1)
+                msk = torch.cat((attention_mask, attention_mask.new_zeros((attention_mask.size(0), 1))), dim=-1)
+                stop_col = stopped.unsqueeze(-1)
+                ids = ids.scatter(1, pos, torch.where(stop_col, eos_col, ids.gather(1, pos)))
+                msk = msk.scatter(1, pos, torch.where(stop_col, torch.ones_like(msk.gather(1, pos)), msk.gather(1, pos)))
+                prefix_reward = self.reward_model(ids, attention_mask=msk).end_scores.squeeze(dim=-1)
+                reward_bounds = torch.where(stopped, prefix_reward, reward)
 
         return {
             'prompt': prompt,
@@ -214,6 +229,7 @@ class PPOCostGateTrainer(PPOTrainer):
             'truncated': truncated,
             'stopped': stopped,
             'stop_len': stop_len,
+            'reward_bounds': reward_bounds,
             'content_len': content_len,
         }
 

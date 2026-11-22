@@ -212,6 +212,16 @@ def parse_arguments() -> argparse.Namespace:
         ),
     )
     training_parser.add_argument(
+        '--alg1_exact',
+        type=str2bool,
+        default=False,
+        help=(
+            'ROSARL Algorithm 1 exactly (with --bound_source state_values): bounds start at 0, '
+            'V_MIN / V_MAX also take in R_MIN / R_MAX, and a prefix-stopped answer feeds the '
+            'bounds the reward score of its kept prefix + EOS instead of the full answer.'
+        ),
+    )
+    training_parser.add_argument(
         '--cost_scale_floor',
         type=float,
         default=1.0,

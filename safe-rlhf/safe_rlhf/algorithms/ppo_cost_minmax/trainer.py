@@ -69,6 +69,7 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
         self.minmax = CostMinmaxState(
             penalty_floor=self.args.penalty_floor,
             bound_source=self.args.bound_source,
+            alg1_exact=bool(getattr(self.args, 'alg1_exact', False)),
             critic_warmup_steps=self.args.critic_warmup_steps,
             cost_scale_floor=getattr(self.args, 'cost_scale_floor', 1.0),
             severity_cap=getattr(self.args, 'severity_cap', 1.0),
@@ -111,6 +112,9 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
         old_log_probs = rl_batch['log_probs']
         ref_log_probs = rl_batch['ref_log_probs']
         reward = rl_batch['reward']
+        # Raw rewards for the MinMax bounds: equal to reward unless --alg1_exact re-scored
+        # stopped answers on their kept prefix (see post_rollout).
+        reward_bounds = rl_batch.get('reward_bounds', reward)
         cost = rl_batch['cost']
         old_reward_values = rl_batch['reward_values']
         input_ids = rl_batch['input_ids']
@@ -130,7 +134,7 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
         # Algorithm 1 order (ROSARL, p. 5): expand the bounds from this batch FIRST,
         # then compute the penalty from them, so the first batch is penalised too.
         # Sync extrema across ranks so multi-GPU stays consistent.
-        batch_r_min, batch_r_max = self._sync_scalar_minmax(reward.min(), reward.max())
+        batch_r_min, batch_r_max = self._sync_scalar_minmax(reward_bounds.min(), reward_bounds.max())
         # Terminal-token critic estimate per response (last non-masked position
         # in the generation span). Used only when bound_source includes values.
         with torch.no_grad():
@@ -152,7 +156,7 @@ class PPOCostMinmaxTrainer(PPOCostGateTrainer):
             with torch.no_grad():
                 visited = sequence_mask[:, start:].bool()
                 step_rewards = self.add_kl_divergence_regularization(
-                    reward,
+                    reward_bounds,
                     prompt,
                     old_log_probs,
                     ref_log_probs,
