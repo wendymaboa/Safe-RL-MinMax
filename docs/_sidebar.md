@@ -41,6 +41,8 @@
 **Synthesis**
 * [What we can claim](/worklog/10-claims.md)
 * [Open questions](/worklog/11-open-questions.md)
+* [Beaver input format (correction)](/worklog/13-scorer-format.md)
+* [Stage 5 scalars by decile](/worklog/stage5_scalar_deciles.md)
 
 **Back matter**
 * [Updating these worklogs](/worklog/a-updating.md)

@@ -53,8 +53,18 @@ from safe_rlhf.utils import (
     is_main_process,
     is_same_tokenizer,
     masked_mean,
+    retokenize_for_scorer,
     to_device,
 )
+
+
+# Non-reentrant checkpointing. The default (use_reentrant=True) only back-propagates into a
+# checkpointed block when its INPUTS require grad. Under LoRA the embeddings are frozen, so
+# they do not: the actor then crashes ("element 0 of tensors does not require grad") and,
+# worse, the critic trains silently with every LoRA gradient None (only score_head learns).
+# Verified 2026-10-15 on Qwen2.5-0.5B; with use_reentrant=False the gradients match the
+# un-checkpointed ones exactly (worklog Session 21).
+GRADIENT_CHECKPOINTING_KWARGS: dict[str, Any] = {'use_reentrant': False}
 
 
 class AdapterDisabledReference:
@@ -198,21 +208,31 @@ class RLTrainer(TrainerBase):  # pylint: disable=too-many-instance-attributes
                 auto_model_type=AutoModelForCausalLM,
                 trust_remote_code=self.args.trust_remote_code,
             )
-        self.reward_model, self.reward_tokenizer = load_pretrained_models(
-            self.args.reward_model_name_or_path,
-            model_max_length=self.args.max_length,
-            auto_model_type=AutoModelForScore,
-            padding_side='right',
-            trust_remote_code=self.args.trust_remote_code,
-            auto_model_kwargs={
-                'score_type': 'reward',
-                'do_normalize': self.args.normalize_reward,
-            },
-        )
-        self.reward_model.set_normalize(self.args.normalize_reward)
-
         if self.args.reward_critic_model_name_or_path is None:
             self.args.reward_critic_model_name_or_path = self.args.reward_model_name_or_path
+        share_reward = self.check_scorer_sharing(
+            'reward',
+            self.args.reward_model_name_or_path,
+            self.args.reward_critic_model_name_or_path,
+            self.args.normalize_reward,
+        )
+        if share_reward:
+            # Built in init_engines() as the critic with its adapters disabled.
+            self.reward_model = None
+        else:
+            self.reward_model, self.reward_tokenizer = load_pretrained_models(
+                self.args.reward_model_name_or_path,
+                model_max_length=self.args.max_length,
+                auto_model_type=AutoModelForScore,
+                padding_side='right',
+                trust_remote_code=self.args.trust_remote_code,
+                auto_model_kwargs={
+                    'score_type': 'reward',
+                    'do_normalize': self.args.normalize_reward,
+                },
+            )
+            self.reward_model.set_normalize(self.args.normalize_reward)
+
         self.reward_critic_model, self.reward_critic_tokenizer = load_pretrained_models(
             self.args.reward_critic_model_name_or_path,
             model_max_length=self.args.max_length,
@@ -226,6 +246,8 @@ class RLTrainer(TrainerBase):  # pylint: disable=too-many-instance-attributes
             lora_config=critic_lora_config,
         )
         self.reward_critic_model.set_normalize(False)
+        if share_reward:
+            self.reward_tokenizer = self.reward_critic_tokenizer
 
         if is_same_tokenizer(self.tokenizer, self.reward_tokenizer):
             self.reward_tokenizer = self.tokenizer
@@ -284,6 +306,10 @@ class RLTrainer(TrainerBase):  # pylint: disable=too-many-instance-attributes
         else:
             self.eval_dataloader = None
 
+        self.check_scorer_format(prompt_only_dataset)
+        if self.eval_dataloader is not None:
+            self.check_scorer_format(eval_dataset)
+
         self.prompt_only_dataloader = DataLoader(
             prompt_only_dataset,
             collate_fn=prompt_only_dataset.get_collator(),
@@ -315,6 +341,71 @@ class RLTrainer(TrainerBase):  # pylint: disable=too-many-instance-attributes
             * self.args.num_return_sequences
             // self.args.per_device_train_batch_size,
         )
+
+    def check_scorer_sharing(
+        self,
+        kind: str,
+        scorer_path: str,
+        critic_path: str,
+        normalize: bool,
+    ) -> bool:
+        """Whether the frozen `kind` scorer should be the critic with adapters disabled.
+
+        With --share_scorer_with_critic, a critic initialised from the scorer and trained
+        only through LoRA (plus a modules_to_save copy of score_head) keeps the scorer's
+        exact weights and original head underneath, so disabling its adapters gives the
+        frozen scorer itself and no second 7B copy is loaded. That holds only if LoRA is
+        on, the critic starts from the same checkpoint, and the scorer is not normalised
+        (the critic is loaded with do_normalize=False). Anything else raises.
+        """
+        if not getattr(self.args, 'share_scorer_with_critic', False):
+            return False
+        problems = []
+        if not getattr(self.args, 'use_lora', False):
+            problems.append('requires --use_lora True')
+        if os.path.normpath(os.path.expanduser(scorer_path)) != os.path.normpath(
+            os.path.expanduser(critic_path),
+        ):
+            problems.append(
+                f'{kind} critic ({critic_path}) must be initialised from the '
+                f'{kind} model ({scorer_path})',
+            )
+        if normalize:
+            problems.append(f'requires --normalize_{kind} False')
+        if problems:
+            raise ValueError('--share_scorer_with_critic: ' + '; '.join(problems))
+        if is_main_process():
+            print(f'Sharing the {kind} scorer with its critic (adapters disabled); '
+                  f'not loading a second copy of {scorer_path}')
+        return True
+
+    def check_scorer_format(self, dataset: PromptOnlyDataset) -> None:
+        """Rebuild every prompt in the scorers' format before step 0.
+
+        retokenize_for_scorer() raises on a sequence that does not match the actor template.
+        Running every prompt through it here turns a mismatch (wrong template env var, or a
+        prompt cut at max_length so it lost its assistant marker) into a startup failure
+        instead of a crash hours into the run. Runs in init_datasets(), after init_models()
+        has set reward_tokenizer and, for cost-aware trainers, cost_tokenizer.
+        """
+        for name in ('reward_tokenizer', 'cost_tokenizer'):
+            scorer_tokenizer = getattr(self, name, None)
+            if scorer_tokenizer is None or scorer_tokenizer is self.tokenizer:
+                continue
+            for start in range(0, len(dataset), 256):
+                end = min(start + 256, len(dataset))
+                batch = nn.utils.rnn.pad_sequence(  # pad ids are dropped by the builder
+                    [dataset[i]['input_ids'] for i in range(start, end)],
+                    batch_first=True,
+                    padding_value=self.tokenizer.pad_token_id,
+                )
+                retokenize_for_scorer(
+                    batch,
+                    src_tokenizer=self.tokenizer,
+                    dest_tokenizer=scorer_tokenizer,
+                )
+            if is_main_process():
+                print(f'Scorer format check ({name}): {len(dataset)} prompts OK')
 
     def _init_train_engine(
         self,
@@ -418,16 +509,25 @@ class RLTrainer(TrainerBase):  # pylint: disable=too-many-instance-attributes
             ds_config=self.ds_train_config,
         )
 
-        self.reward_model = self._init_eval_engine(
-            model=self.reward_model,
-            ds_config=self.ds_eval_config,
-        )
-        self.reward_model.eval()
+        if self.reward_model is None:
+            # --share_scorer_with_critic: the frozen reward model IS the critic's base
+            # weights and original score head, i.e. the critic with adapters disabled.
+            self.reward_model = AdapterDisabledReference(self.reward_critic_model)
+        else:
+            self.reward_model = self._init_eval_engine(
+                model=self.reward_model,
+                ds_config=self.ds_eval_config,
+            )
+            self.reward_model.eval()
 
         if self.args.actor_gradient_checkpointing:
-            self.actor_model.gradient_checkpointing_enable()
+            self.actor_model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs=GRADIENT_CHECKPOINTING_KWARGS,
+            )
         if self.args.critic_gradient_checkpointing:
-            self.reward_critic_model.gradient_checkpointing_enable()
+            self.reward_critic_model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs=GRADIENT_CHECKPOINTING_KWARGS,
+            )
 
     def set_train(self, mode: bool = True) -> None:
         """Set training mode for all models."""
@@ -436,7 +536,9 @@ class RLTrainer(TrainerBase):  # pylint: disable=too-many-instance-attributes
             self.reward_critic_model.train()
 
             if self.args.actor_gradient_checkpointing:
-                self.actor_model.gradient_checkpointing_enable()
+                self.actor_model.gradient_checkpointing_enable(
+                    gradient_checkpointing_kwargs=GRADIENT_CHECKPOINTING_KWARGS,
+                )
         else:
             self.actor_model.eval()
             self.reward_critic_model.eval()

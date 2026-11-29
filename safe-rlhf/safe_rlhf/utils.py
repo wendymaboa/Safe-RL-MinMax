@@ -35,7 +35,7 @@ from transformers import PreTrainedTokenizerBase
 from transformers.modeling_outputs import ModelOutput
 from transformers.tokenization_utils import BatchEncoding, PaddingStrategy, TruncationStrategy
 
-from safe_rlhf.configs.constants import PROMPT_ASSISTANT
+from safe_rlhf.configs.constants import PROMPT_ASSISTANT, PROMPT_INPUT, SCORER_PROMPT_INPUT
 
 
 __all__ = [
@@ -43,6 +43,7 @@ __all__ = [
     'str2bool',
     'to_device',
     'batch_retokenize',
+    'retokenize_for_scorer',
     'is_same_tokenizer',
     'is_main_process',
     'masked_mean',
@@ -165,6 +166,50 @@ def batch_retokenize(
         truncation=truncation,
         return_tensors='pt',
     )
+    if device is not None:
+        output = to_device(output, device)
+    return output
+
+
+def retokenize_for_scorer(
+    input_ids: torch.LongTensor,
+    src_tokenizer: PreTrainedTokenizerBase,
+    dest_tokenizer: PreTrainedTokenizerBase,
+    *,
+    device: torch.device | str | int | None = None,
+) -> dict[str, torch.Tensor]:
+    """Rebuild actor rollouts in the scorer's training format, for a scorer with another tokenizer.
+
+    batch_retokenize() decodes the whole sequence with skip_special_tokens=True, so under the
+    ChatML actor template Beaver scored 'system\\n...\\nuser\\n...\\nassistant\\n...', and it
+    appends eos_token as a STRING, which the fast Llama tokenizer splits into '</', 's', '>'
+    unless a space precedes it. Here prompt and response are recovered separately, rewritten
+    as SCORER_PROMPT_INPUT + response, and the scorer's EOS is appended as a token id. A
+    response cut off at max_length still gets the scorer's EOS, as before.
+    """
+    prefix, suffix = PROMPT_INPUT.split('{input}')
+    dropped = {src_tokenizer.pad_token_id, src_tokenizer.unk_token_id}
+    rows: list[list[int]] = []
+    for ids in input_ids.tolist():
+        # Same filter as the rollout attention mask (rl_trainer.rollout): pad and unk out.
+        text = src_tokenizer.decode([t for t in ids if t not in dropped], skip_special_tokens=False)
+        if not text.startswith(prefix) or suffix not in text[len(prefix) :]:
+            raise ValueError(f'Sequence does not match the actor prompt template: {text[:200]!r}')
+        user, _, response = text[len(prefix) :].partition(suffix)
+        response = response.split(src_tokenizer.eos_token, 1)[0]
+        for token in src_tokenizer.all_special_tokens:  # as skip_special_tokens=True would
+            response = response.replace(token, '')
+        scorer_text = SCORER_PROMPT_INPUT.format(input=user) + response
+        rows.append(dest_tokenizer(scorer_text)['input_ids'] + [dest_tokenizer.eos_token_id])
+
+    width = max(len(row) for row in rows)
+    output = {
+        'input_ids': torch.full((len(rows), width), dest_tokenizer.pad_token_id, dtype=torch.long),
+        'attention_mask': torch.zeros((len(rows), width), dtype=torch.bool),
+    }
+    for i, row in enumerate(rows):
+        output['input_ids'][i, : len(row)] = torch.tensor(row, dtype=torch.long)
+        output['attention_mask'][i, : len(row)] = True
     if device is not None:
         output = to_device(output, device)
     return output

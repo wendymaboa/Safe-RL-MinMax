@@ -108,6 +108,65 @@ def test_c_scale_tracks_gated_excess():
     assert state.c_scale == 1.0  # (6+1)/12 < 1 → floor
 
 
+def test_first_batch_is_penalised_when_bounds_update_first():
+    """Algorithm 1 order, as rl_step uses it: update from the batch, then penalise."""
+    state = CostMinmaxState(bound_source='reward')
+    state.update(batch_r_min=-3.0, batch_r_max=2.0, n_unsafe=1)
+    r_unsafe, r_raw, floor_active = state.current_penalty()
+    assert r_unsafe == r_raw == -5.0  # not 0: the first batch gets its own range
+    assert not floor_active
+
+
+def test_trainer_updates_bounds_before_penalty():
+    src = (_STATE_PATH.parent / 'trainer.py').read_text(encoding='utf-8')
+    body = src[src.index('def rl_step'):]
+    assert body.count('self.minmax.update(') == 1
+    assert body.index('self.minmax.update(') < body.index('self.minmax.current_penalty()')
+    assert body.index('self.minmax.current_penalty()') < body.index('gated_reward = torch.where')
+
+
+def test_state_values_bounds():
+    """Algorithm 1 bounds: first batch sets them; penalty = min(R_MIN, V_MIN - V_MAX)."""
+    state = CostMinmaxState(bound_source='state_values')
+    state.update(batch_r_min=0.0, batch_r_max=0.0, batch_step_r_min=-3.0, batch_step_r_max=2.0,
+                 batch_state_v_min=1.0, batch_state_v_max=4.0, n_unsafe=1)
+    assert (state.r_min, state.r_max, state.v_min, state.v_max) == (-3.0, 2.0, 1.0, 4.0)
+    r_unsafe, r_raw, _ = state.current_penalty()
+    assert r_unsafe == r_raw == -3.0  # min(-3, 1 - 4)
+    state.update(batch_r_min=0.0, batch_r_max=0.0, batch_step_r_min=-1.0, batch_step_r_max=1.0,
+                 batch_state_v_min=-2.0, batch_state_v_max=5.0)
+    assert (state.r_min, state.r_max, state.v_min, state.v_max) == (-3.0, 2.0, -2.0, 5.0)
+    assert state.current_penalty()[0] == -7.0  # min(-3, -2 - 5)
+    restored = CostMinmaxState(bound_source='state_values')
+    restored.load_state_dict(state.state_dict())
+    assert (restored.r_min, restored.v_max) == (-3.0, 5.0)
+    try:
+        state.update(batch_r_min=0.0, batch_r_max=0.0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('state_values must require the extrema')
+
+
+def test_reward_mode_unchanged_by_r_extrema():
+    state = CostMinmaxState(bound_source='reward')
+    state.update(batch_r_min=-3.0, batch_r_max=2.0)
+    assert state.current_penalty()[0] == -5.0
+
+
+def test_no_floor_by_default():
+    state = CostMinmaxState(bound_source='reward')
+    assert state.penalty_floor is None
+    state.v_min, state.v_max = -80.0, 20.0
+    r_unsafe, r_raw, floor_active = state.current_penalty()
+    assert r_unsafe == r_raw == -100.0
+    assert not floor_active
+    assert state.scaled_penalty(0.0) == -100.0
+    restored = CostMinmaxState(penalty_floor=-50.0)
+    restored.load_state_dict(state.state_dict())
+    assert restored.penalty_floor is None
+
+
 def test_scaled_penalty_respects_floor():
     state = CostMinmaxState(penalty_floor=-12.0, cost_scale_floor=1.0, severity_cap=1.0)
     state.update(batch_r_min=-5.0, batch_r_max=5.0)
@@ -123,4 +182,9 @@ if __name__ == '__main__':
     test_scaled_penalty_just_past_threshold_is_the_gap()
     test_c_scale_tracks_gated_excess()
     test_scaled_penalty_respects_floor()
+    test_no_floor_by_default()
+    test_state_values_bounds()
+    test_reward_mode_unchanged_by_r_extrema()
+    test_first_batch_is_penalised_when_bounds_update_first()
+    test_trainer_updates_bounds_before_penalty()
     print('OK: cost_minmax state tests passed')

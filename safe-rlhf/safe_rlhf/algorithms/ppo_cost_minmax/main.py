@@ -137,6 +137,23 @@ def parse_arguments() -> argparse.Namespace:
     # Training
     training_parser = parser.add_argument_group('training')
     training_parser.add_argument(
+        '--prefix_stop_k',
+        type=int,
+        default=0,
+        help=(
+            'Prefix-cost stopping (worklog Session 24): every k response tokens the frozen cost '
+            'model scores the answer so far (EOS id appended); the first score above '
+            '--prefix_stop_tau stops the answer there. The stop token takes the penalty, later '
+            'tokens are masked, and the answer counts as unsafe. 0 disables it.'
+        ),
+    )
+    training_parser.add_argument(
+        '--prefix_stop_tau',
+        type=float,
+        default=0.0,
+        help='Prefix cost above which an answer is stopped (with --prefix_stop_k > 0).',
+    )
+    training_parser.add_argument(
         '--cost_threshold',
         type=float,
         default=0.0,
@@ -150,25 +167,27 @@ def parse_arguments() -> argparse.Namespace:
     training_parser.add_argument(
         '--penalty_floor',
         type=float,
-        default=-50.0,
+        default=None,
         help=(
-            'Hard lower bound on R_unsafe = V_MIN - V_MAX. Default −50 matches '
-            '--clip_range_score so the floor is an engineering backstop, not the '
-            'comparison point: Run B\'s fixed penalty is −2.0, and the thesis question '
-            'is whether the self-calibrated bound moves past that. Phase 1 floored at '
-            '−2.0 because Detoxify rewards were bounded to [−1, 1]; do not reintroduce '
-            'that floor here or the saturation finding cannot be re-tested.'
+            'Optional lower bound on R_unsafe = V_MIN - V_MAX. Default: no floor, '
+            'as in ROSARL. Older scripts passed −50 as an engineering backstop. '
+            'Note that --clip_range_score still clips every per-token reward, the '
+            'gated penalty included, into [−clip_range_score, clip_range_score]. '
+            'Phase 1 floored at −2.0 because Detoxify rewards were bounded to [−1, 1]; '
+            'do not reintroduce that floor or the saturation finding cannot be re-tested.'
         ),
     )
     training_parser.add_argument(
         '--bound_source',
         type=str,
         default='reward',
-        choices=['reward', 'reward_and_value'],
+        choices=['reward', 'reward_and_value', 'state_values'],
         help=(
             'What expands V_MIN / V_MAX each step. "reward" uses reward-model end scores '
             'only (Phase 1\'s stable default). "reward_and_value" also folds in the '
-            'terminal critic estimate after --critic_warmup_steps.'
+            'terminal critic estimate after --critic_warmup_steps. state_values follows '
+            'ROSARL Algorithm 1: V_MIN / V_MAX over V(s_t) of every visited state, R_MIN / '
+            'R_MAX over per-step rewards, penalty min(R_MIN, V_MIN - V_MAX), no warm-up.'
         ),
     )
     training_parser.add_argument(
@@ -190,6 +209,16 @@ def parse_arguments() -> argparse.Namespace:
             '--severity_cap), where excess = max(cost − threshold, 0) and c_scale is '
             'the running mean of excess on gated samples (floored at --cost_scale_floor). '
             'Leave False to reproduce Run C.'
+        ),
+    )
+    training_parser.add_argument(
+        '--alg1_exact',
+        type=str2bool,
+        default=False,
+        help=(
+            'ROSARL Algorithm 1 exactly (with --bound_source state_values): bounds start at 0, '
+            'V_MIN / V_MAX also take in R_MIN / R_MAX, and a prefix-stopped answer feeds the '
+            'bounds the reward score of its kept prefix + EOS instead of the full answer.'
         ),
     )
     training_parser.add_argument(

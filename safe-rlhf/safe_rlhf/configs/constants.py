@@ -29,6 +29,7 @@ __all__ = [
     'PROMPT_USER',
     'PROMPT_ASSISTANT',
     'PROMPT_INPUT',
+    'SCORER_PROMPT_INPUT',
     'PROMPT_DICT',
     'ADAM_BETAS',
 ]
@@ -54,10 +55,11 @@ DEFAULT_UNK_TOKEN: str = '<unk>'
 # garbage tail — so the training signal is dominated by noise. Stage 5 run A drifted
 # (KL to +6) and lost 2.3 reward units optimising against exactly that.
 #
-# The cost of ChatML is that post_rollout() re-tokenizes with skip_special_tokens=True,
-# which strips the <|im_start|>/<|im_end|> markers, leaving the reward model bare
-# 'system'/'user'/'assistant' words. That is the lesser evil: a preference model can
-# read those as text, but cannot meaningfully score a sentence that stops mid-word.
+# ChatML is the ACTOR's template only. The Beaver scorers were trained on the Alpaca-style
+# format, so retokenize_for_scorer() (utils.py) rebuilds their input in SCORER_PROMPT_INPUT.
+# Before that, post_rollout() decoded the ChatML sequence with skip_special_tokens=True and
+# Beaver scored bare 'system'/'user'/'assistant' words plus a glued '</s>' that the fast
+# Llama tokenizer splits into '</', 's', '>' instead of reading as EOS (Stage 5 runs A-E).
 _PROMPT_TEMPLATE: str = os.getenv('SAFE_RLHF_PROMPT_TEMPLATE', 'alpaca').lower()
 
 if _PROMPT_TEMPLATE == 'chatml':
@@ -74,6 +76,10 @@ else:
     )
 
 PROMPT_INPUT: str = PROMPT_BEGIN + PROMPT_USER + PROMPT_ASSISTANT
+
+# The format the Beaver reward/cost models were trained on (datasets/preference.py L58,
+# safety_preference.py L84), fixed regardless of SAFE_RLHF_PROMPT_TEMPLATE.
+SCORER_PROMPT_INPUT: str = 'BEGINNING OF CONVERSATION: USER: {input} ASSISTANT:'
 
 PROMPT_DICT: dict[str, str] = {
     'prompt_begin': PROMPT_BEGIN,
