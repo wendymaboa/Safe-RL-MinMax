@@ -152,7 +152,10 @@ class RLTrainer(TrainerBase):  # pylint: disable=too-many-instance-attributes
         self.clip_range_value = self.args.clip_range_value
         self.ptx_coeff = self.args.ptx_coeff
         self.gamma = 1.0
-        self.gae_lambda = 0.95
+        # GAE lambda: PKU's 0.95 unless SAFE_RLHF_GAE_LAMBDA is set (1.0 = full Monte Carlo returns,
+        # so an end-of-answer penalty reaches every token at full weight, as in ROSARL's tabular runs).
+        self.gae_lambda = float(os.environ.get('SAFE_RLHF_GAE_LAMBDA', '0.95'))
+        print(f'GAE lambda: {self.gae_lambda}, gamma: {self.gamma}', flush=True)
 
     def init_models(self) -> None:
         """Initialize model and tokenizer."""

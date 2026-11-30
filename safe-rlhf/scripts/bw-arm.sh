@@ -19,6 +19,9 @@ ARM=$1; FRAC=$2
 # (beaver-7b-v2.0-reward + -cost, or v3.0) instead of the unified ones. The critic starts from that
 # reward model too. Output goes to bw_<ARM>_<v2|v3>; the held-out eval still scores with the unified judges.
 JUDGE=""
+# ARM+lam1 = the same arm with GAE lambda 1.0 instead of PKU's 0.95 (output bw_<ARM>_lam1).
+LAM=""
+if [[ "$ARM" == *+lam1 ]]; then LAM=lam1; ARM=${ARM%+lam1}; export SAFE_RLHF_GAE_LAMBDA=1.0; fi
 if [[ "$ARM" == *@* ]]; then JUDGE=${ARM#*@}; ARM=${ARM%@*}; fi
 case "$JUDGE" in ""|v2|v3) ;; *) echo "unknown judge $JUDGE"; exit 2;; esac
 case "$ARM" in B|C|C2|PPOLag|Bprefix|Cprefix|B19|B50|C2noclip|C2prefix|C2prefixnoclip|C2prefixnoclipA1) ;; *) echo "unknown arm $ARM"; exit 2;; esac
@@ -53,8 +56,8 @@ export PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
 ACTOR=PKU-Alignment/alpaca-7b-reproduced
 OUT_ROOT="$HOME/Safe-RL-MinMax/output"
-TAG="bw_${ARM}${JUDGE:+_$JUDGE}"
-LABEL="$ARM${JUDGE:+-$JUDGE}"
+TAG="bw_${ARM}${JUDGE:+_$JUDGE}${LAM:+_$LAM}"
+LABEL="$ARM${JUDGE:+-$JUDGE}${LAM:+-$LAM}"
 OUT="$OUT_ROOT/$TAG"; mkdir -p "$OUT"
 
 if [ "$ARM" = PPOLag ]; then
@@ -73,6 +76,7 @@ fi
 
 echo "arm     : $ARM  fraction $FRAC  steps/update $STEPS_PER_UPDATE"
 echo "judges  : $REWARD / $COST"
+echo "GAE lambda: ${SAFE_RLHF_GAE_LAMBDA:-0.95 (default)}"
 [ "${BPEN:-}" ] && case "$ARM" in B*) echo "penalty : $BPEN";; esac
 [ "$ARM" = PPOLag ] && echo "lambda  : lr ${LAMBDA_LR:-0.01}, no lambda_max, one update per RL step of 8 answers"
 echo "score clip: +-$SCORE_CLIP"
@@ -149,6 +153,7 @@ case "$ARM" in
 esac
 
 case "$JUDGE" in v2) PORT=$((PORT + 10)) ;; v3) PORT=$((PORT + 20)) ;; esac
+[ -n "$LAM" ] && PORT=$((PORT + 30))
 MEM="$OUT_ROOT/${TAG}_gpu_mem_${SLURM_JOB_ID}.csv"
 nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total --format=csv,noheader -l 30 > "$MEM" &
 SMI_PID=$!
