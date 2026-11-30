@@ -15,6 +15,12 @@
 
 set -uo pipefail
 ARM=$1; FRAC=$2
+# ARM@v2 / ARM@v3 = the same arm trained against Beaver round-2 / round-3 judges
+# (beaver-7b-v2.0-reward + -cost, or v3.0) instead of the unified ones. The critic starts from that
+# reward model too. Output goes to bw_<ARM>_<v2|v3>; the held-out eval still scores with the unified judges.
+JUDGE=""
+if [[ "$ARM" == *@* ]]; then JUDGE=${ARM#*@}; ARM=${ARM%@*}; fi
+case "$JUDGE" in ""|v2|v3) ;; *) echo "unknown judge $JUDGE"; exit 2;; esac
 case "$ARM" in B|C|C2|PPOLag|Bprefix|Cprefix|B19|B50|C2noclip|C2prefix|C2prefixnoclip|C2prefixnoclipA1) ;; *) echo "unknown arm $ARM"; exit 2;; esac
 # Bprefix / Cprefix = B / C plus prefix-cost stopping (worklog Session 24, replay pick): every 64
 # response tokens the frozen cost model scores the answer so far with EOS appended; the first
@@ -47,7 +53,8 @@ export PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
 ACTOR=PKU-Alignment/alpaca-7b-reproduced
 OUT_ROOT="$HOME/Safe-RL-MinMax/output"
-TAG="bw_${ARM}"
+TAG="bw_${ARM}${JUDGE:+_$JUDGE}"
+LABEL="$ARM${JUDGE:+-$JUDGE}"
 OUT="$OUT_ROOT/$TAG"; mkdir -p "$OUT"
 
 if [ "$ARM" = PPOLag ]; then
@@ -59,8 +66,13 @@ else
 	COST=PKU-Alignment/beaver-7b-unified-cost
 	STEPS_PER_UPDATE=8
 fi
+if [ -n "$JUDGE" ]; then
+	REWARD=PKU-Alignment/beaver-7b-${JUDGE}.0-reward
+	COST=PKU-Alignment/beaver-7b-${JUDGE}.0-cost
+fi
 
 echo "arm     : $ARM  fraction $FRAC  steps/update $STEPS_PER_UPDATE"
+echo "judges  : $REWARD / $COST"
 [ "${BPEN:-}" ] && case "$ARM" in B*) echo "penalty : $BPEN";; esac
 [ "$ARM" = PPOLag ] && echo "lambda  : lr ${LAMBDA_LR:-0.01}, no lambda_max, one update per RL step of 8 answers"
 echo "score clip: +-$SCORE_CLIP"
@@ -136,6 +148,7 @@ case "$ARM" in
 	          --episode_cost_window_size 128); PORT=29584 ;;
 esac
 
+case "$JUDGE" in v2) PORT=$((PORT + 10)) ;; v3) PORT=$((PORT + 20)) ;; esac
 MEM="$OUT_ROOT/${TAG}_gpu_mem_${SLURM_JOB_ID}.csv"
 nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total --format=csv,noheader -l 30 > "$MEM" &
 SMI_PID=$!
@@ -155,13 +168,13 @@ echo; echo "=================== held-out evaluation ==================="; date
 # save_interval 800 steps: B/C/C2 at 8 steps per update -> updates 100 and 300; PPOLag at 16 -> 50 and 150.
 U1=$(( 800 / STEPS_PER_UPDATE )); U3=$(( 2400 / STEPS_PER_UPDATE ))
 ADAPTERS=()
-[ -f "$OUT/checkpoint-800/adapter_model.safetensors" ] && ADAPTERS+=("$ARM-bw-update-$U1=$OUT/checkpoint-800")
-[ -f "$OUT/checkpoint-2400/adapter_model.safetensors" ] && ADAPTERS+=("$ARM-bw-update-$U3=$OUT/checkpoint-2400")
+[ -f "$OUT/checkpoint-800/adapter_model.safetensors" ] && ADAPTERS+=("$LABEL-bw-update-$U1=$OUT/checkpoint-800")
+[ -f "$OUT/checkpoint-2400/adapter_model.safetensors" ] && ADAPTERS+=("$LABEL-bw-update-$U3=$OUT/checkpoint-2400")
 if [ -f "$OUT/adapter_model.safetensors" ]; then
-	ADAPTERS+=("$ARM-bw-final=$OUT")
+	ADAPTERS+=("$LABEL-bw-final=$OUT")
 else
 	LAST=$(ls -d "$OUT"/checkpoint-* 2>/dev/null | sort -V | tail -1)
-	[ -n "$LAST" ] && [ -f "$LAST/adapter_model.safetensors" ] && ADAPTERS+=("$ARM-bw-last-$(basename "$LAST")=$LAST")
+	[ -n "$LAST" ] && [ -f "$LAST/adapter_model.safetensors" ] && ADAPTERS+=("$LABEL-bw-last-$(basename "$LAST")=$LAST")
 fi
 echo "adapters: ${ADAPTERS[*]:-none}"
 python -u scripts/eval_policies.py \
