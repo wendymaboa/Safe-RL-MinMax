@@ -10,6 +10,7 @@
 # PKU's Beaver v1-v3 on the same 200 held-out prompts, on the same GPU type (Blackwell) as our
 # bw evals, with the Alpaca control in the job (it should reproduce 54.5% unsafe).
 set -uo pipefail
+export TRITON_CACHE_DIR="/tmp/$USER/triton_$SLURM_JOB_ID"  # keep Triton autotune files off NFS
 source "$HOME/miniconda3/etc/profile.d/conda.sh"; conda activate safe-rlhf-cu128
 export SAFE_RLHF_PROMPT_TEMPLATE=alpaca HF_HUB_DISABLE_XET=1 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1
 cd "$HOME/Safe-RL-MinMax/safe-rlhf"; export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"

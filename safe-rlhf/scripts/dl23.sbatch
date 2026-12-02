@@ -8,11 +8,11 @@
 #SBATCH --output=hf_dl_v23_%j.out
 #
 # Download PKU's v2.0/v3.0 cost models (extra judges) and the v1.0/v2.0/v3.0 policies (for the KL replay)
-# into ~/hf_home, which ~/.cache/huggingface points at. safetensors only; checks completeness.
+# into /datasets/$USER/hf_home, which ~/.cache/huggingface points at. safetensors only; checks completeness.
 set -uo pipefail
 source "$HOME/miniconda3/etc/profile.d/conda.sh"
 conda activate safe-rlhf-cu128
-export HF_HOME="$HOME/hf_home"
+export HF_HOME="/datasets/$USER/hf_home"
 unset HF_HUB_OFFLINE HF_DATASETS_OFFLINE
 echo "node: $(hostname)  started: $(date)"; df -h "$HOME" | tail -1
 python -u "$HOME/Safe-RL-MinMax/safe-rlhf/scripts/dl23.py" || { echo "DOWNLOAD FAILED"; exit 1; }

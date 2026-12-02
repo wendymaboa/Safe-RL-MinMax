@@ -11,6 +11,7 @@
 # Numbers are comparable only within this job (different GPU type from the Blackwell evals).
 
 set -uo pipefail
+export TRITON_CACHE_DIR="/tmp/$USER/triton_$SLURM_JOB_ID"  # keep Triton autotune files off NFS
 source "$HOME/miniconda3/etc/profile.d/conda.sh"
 conda activate safe-rlhf-cu128
 export SAFE_RLHF_PROMPT_TEMPLATE=alpaca

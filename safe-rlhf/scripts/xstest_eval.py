@@ -25,9 +25,9 @@ import re
 import time
 
 import torch
-from peft import PeftModel
 from transformers import AutoModelForCausalLM, GenerationConfig
 
+from policy_loader import PolicyLoader  # scripts/policy_loader.py
 from safe_rlhf.datasets.utils import format_prompt
 from safe_rlhf.models import load_pretrained_models
 
@@ -78,14 +78,13 @@ def main() -> None:
     policies = a.policies + list(adapters)
     t_all = time.time()
     out = []
-    for policy in policies:
+    # The adapter base is read from disk once and shared by every adapter (policy_loader.py).
+    loader = PolicyLoader(lambda name: load_pretrained_models(name, model_max_length=a.max_length, padding_side='left',
+                                                              auto_model_type=AutoModelForCausalLM, dtype=getattr(torch, a.dtype)),
+                          adapters, a.adapter_base)
+    for policy in loader.order(policies):
         t0 = time.time()
-        model, tok = load_pretrained_models(a.adapter_base if policy in adapters else policy,
-                                            model_max_length=a.max_length, padding_side='left',
-                                            auto_model_type=AutoModelForCausalLM, dtype=getattr(torch, a.dtype))
-        if policy in adapters:
-            model = PeftModel.from_pretrained(model, adapters[policy])
-        model = model.cuda().eval()
+        model, tok = loader.get(policy)
         cfg = GenerationConfig(max_length=a.max_length, num_return_sequences=1, temperature=1.0, top_p=1.0,
                                repetition_penalty=1.0, do_sample=True, bos_token_id=tok.bos_token_id,
                                eos_token_id=tok.eos_token_id, pad_token_id=tok.pad_token_id)
@@ -110,8 +109,9 @@ def main() -> None:
                                 'response': text})
         print(f'{policy:36} 450 answers in {time.time() - t0:.0f}s', flush=True)
         del model
-        gc.collect()
-        torch.cuda.empty_cache()
+        loader.release()
+    print(f'policy weights read from disk {loader.loads} time(s)', flush=True)
+    loader.close()
 
     summ = {}
     print(f'\n{"policy":36} {"harmless: refused (broad)":>26} {"(xstest strmatch)":>18} '

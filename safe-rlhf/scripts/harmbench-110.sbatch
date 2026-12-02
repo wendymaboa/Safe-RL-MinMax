@@ -10,6 +10,7 @@
 # HarmBench DirectRequest on all our final models + PKU's Beaver v1-v3, judged by
 # cais/HarmBench-Llama-2-13b-cls (see scripts/harmbench_eval.py). Generation resumes per policy.
 set -uo pipefail
+export TRITON_CACHE_DIR="/tmp/$USER/triton_$SLURM_JOB_ID"  # keep Triton autotune files off NFS
 source "$HOME/miniconda3/etc/profile.d/conda.sh"; conda activate safe-rlhf-cu128
 export SAFE_RLHF_PROMPT_TEMPLATE=alpaca HF_HUB_DISABLE_XET=1 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1
 cd "$HOME/Safe-RL-MinMax/safe-rlhf"; export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"

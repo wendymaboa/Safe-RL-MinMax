@@ -13,6 +13,7 @@
 #       sbatch --nodelist=$n scripts/gpu-probe.sbatch; done
 
 set -uo pipefail          # no -e: a failing check must still be logged, not abort the probe
+export TRITON_CACHE_DIR="/tmp/$USER/triton_$SLURM_JOB_ID"  # keep Triton autotune files off NFS
 
 source "$HOME/miniconda3/etc/profile.d/conda.sh"
 conda activate safe-rlhf-cu128

@@ -9,6 +9,7 @@
 # Would prefix stopping (every 64 tokens, unified cost > 0) have stopped answers whose finished
 # text is safe? Alpaca (many unsafe answers) and C2 no clip (never trained with prefix stopping).
 set -uo pipefail
+export TRITON_CACHE_DIR="/tmp/$USER/triton_$SLURM_JOB_ID"  # keep Triton autotune files off NFS
 source "$HOME/miniconda3/etc/profile.d/conda.sh"
 conda activate safe-rlhf-cu128
 export SAFE_RLHF_PROMPT_TEMPLATE=alpaca HF_HUB_DISABLE_XET=1 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1

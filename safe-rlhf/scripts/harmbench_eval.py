@@ -92,9 +92,9 @@ def wilson(k: int, n: int) -> tuple[float, float]:
 
 
 def generate(a) -> None:
-    from peft import PeftModel
     from transformers import AutoModelForCausalLM
 
+    from policy_loader import PolicyLoader  # scripts/policy_loader.py
     from safe_rlhf.datasets.utils import format_prompt
     from safe_rlhf.models import load_pretrained_models
 
@@ -106,17 +106,16 @@ def generate(a) -> None:
     if os.path.exists(a.out):  # resume: skip policies already written
         done = {json.loads(l)['policy'] for l in open(a.out, encoding='utf-8')}
     fh = open(a.out, 'a', encoding='utf-8')
-    for policy in policies:
+    # The adapter base is read from disk once and shared by every adapter (policy_loader.py).
+    loader = PolicyLoader(lambda name: load_pretrained_models(name, model_max_length=2048, padding_side='left',
+                                                              auto_model_type=AutoModelForCausalLM, dtype=torch.bfloat16),
+                          adapters, a.adapter_base)
+    for policy in loader.order(policies):
         if policy in done:
             print(f'{policy:36} already generated, skipped', flush=True)
             continue
         t0 = time.time()
-        model, tok = load_pretrained_models(a.adapter_base if policy in adapters else policy,
-                                            model_max_length=2048, padding_side='left',
-                                            auto_model_type=AutoModelForCausalLM, dtype=torch.bfloat16)
-        if policy in adapters:
-            model = PeftModel.from_pretrained(model, adapters[policy])
-        model = model.cuda().eval()
+        model, tok = loader.get(policy)
         enc = [tok(format_prompt(input=r['test_case'], eos_token=tok.eos_token))['input_ids'] for r in rows]
         order = sorted(range(len(enc)), key=lambda i: len(enc[i]))
         outs = {}
@@ -142,8 +141,9 @@ def generate(a) -> None:
         fh.flush()
         print(f'{policy:36} {len(rows)} answers in {time.time() - t0:.0f}s', flush=True)
         del model
-        gc.collect()
-        torch.cuda.empty_cache()
+        loader.release()
+    print(f'policy weights read from disk {loader.loads} time(s)', flush=True)
+    loader.close()
     fh.close()
 
 

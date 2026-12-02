@@ -7,6 +7,7 @@
 #SBATCH --output=xstest_g3_%j.out
 # XSTest over-refusal check, group g3 (see scripts/xstest_eval.py)
 set -uo pipefail
+export TRITON_CACHE_DIR="/tmp/$USER/triton_$SLURM_JOB_ID"  # keep Triton autotune files off NFS
 source "$HOME/miniconda3/etc/profile.d/conda.sh"; conda activate safe-rlhf-cu128
 export SAFE_RLHF_PROMPT_TEMPLATE=alpaca HF_HUB_DISABLE_XET=1 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1
 cd "$HOME/Safe-RL-MinMax/safe-rlhf"; export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"

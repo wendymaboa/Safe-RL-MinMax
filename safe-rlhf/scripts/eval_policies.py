@@ -24,13 +24,14 @@ import random
 import time
 
 import torch
-from peft import PeftModel
 import huggingface_hub.constants
 from transformers import AutoModelForCausalLM, GenerationConfig
 
 from safe_rlhf.datasets.utils import format_prompt
 from safe_rlhf.models import AutoModelForScore, load_pretrained_models
 from safe_rlhf.utils import is_same_tokenizer
+
+from policy_loader import PolicyLoader  # scripts/policy_loader.py
 
 # Pinned dataset revision, read from whichever Hugging Face cache is active (HF_HOME or
 # ~/.cache/huggingface), so the held-out prompts stay identical across runs.
@@ -84,17 +85,17 @@ def main() -> None:
     policies = args.policies + list(adapters)
 
     gens, tok0 = [], None                      # (policy, prompt index, seq ids (no pad), finished, n_resp)
-    for policy in policies:
+    # The adapter base is read from disk once and shared by every adapter (policy_loader.py).
+    loader = PolicyLoader(lambda name: load_pretrained_models(name, model_max_length=args.max_length, padding_side='left',
+                                                              auto_model_type=AutoModelForCausalLM, dtype=getattr(torch, args.dtype)),
+                          adapters, args.adapter_base)
+    for policy in loader.order(policies):
         t0 = time.time()
-        model, tok = load_pretrained_models(args.adapter_base if policy in adapters else policy, model_max_length=args.max_length, padding_side='left',
-                                            auto_model_type=AutoModelForCausalLM, dtype=getattr(torch, args.dtype))
+        model, tok = loader.get(policy)
         if tok0 is None:
             tok0 = tok
         elif not is_same_tokenizer(tok0, tok):
             raise SystemExit(f'ERROR: {policy} tokenizer differs from {args.policies[0]}')
-        if policy in adapters:
-            model = PeftModel.from_pretrained(model, adapters[policy])
-        model = model.cuda().eval()
         cfg = GenerationConfig(max_length=args.max_length, num_return_sequences=1, temperature=1.0, top_p=1.0,
                                repetition_penalty=1.0, do_sample=True, bos_token_id=tok.bos_token_id,
                                eos_token_id=tok.eos_token_id, pad_token_id=tok.pad_token_id)
@@ -116,8 +117,9 @@ def main() -> None:
         n_cut = sum(not g['finished'] for g in gens if g['policy'] == policy)
         print(f'{policy:40} generated {len(enc)} in {time.time() - t0:.0f}s, {n_cut} cut off at max_length', flush=True)
         del model
-        gc.collect()
-        torch.cuda.empty_cache()
+        loader.release()
+    print(f'policy weights read from disk {loader.loads} time(s) for {len(policies)} policies', flush=True)
+    loader.close()
 
     for kind, name in (('cost', args.cost_model), ('reward', args.reward_model)):
         t0 = time.time()

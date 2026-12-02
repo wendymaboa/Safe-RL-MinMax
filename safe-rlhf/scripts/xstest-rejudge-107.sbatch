@@ -9,6 +9,7 @@
 # Label all saved XSTest answers (groups g1-g4) with Qwen2.5-14B-Instruct and XSTest's own
 # 3-class prompt. mscluster107 = Quadro RTX 8000 48 GB (Turing, no bf16), so fp16.
 set -uo pipefail
+export TRITON_CACHE_DIR="/tmp/$USER/triton_$SLURM_JOB_ID"  # keep Triton autotune files off NFS
 source "$HOME/miniconda3/etc/profile.d/conda.sh"; conda activate safe-rlhf-cu128
 export HF_HUB_DISABLE_XET=1 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1
 cd "$HOME/Safe-RL-MinMax/safe-rlhf"; O="$HOME/Safe-RL-MinMax/output"

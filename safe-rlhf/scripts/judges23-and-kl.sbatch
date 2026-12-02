@@ -10,6 +10,7 @@
 #     with beaver-7b-v2.0-cost and v3.0-cost. NOTE: summary.json keys say unsafe_v1/cost_v1 whatever the judge.
 # (2) KL replay: sequence-sum of log pi - log pi_ref on each policy's own saved answers.
 set -uo pipefail
+export TRITON_CACHE_DIR="/tmp/$USER/triton_$SLURM_JOB_ID"  # keep Triton autotune files off NFS
 source "$HOME/miniconda3/etc/profile.d/conda.sh"
 conda activate safe-rlhf-cu128
 export SAFE_RLHF_PROMPT_TEMPLATE=alpaca HF_HUB_DISABLE_XET=1 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1

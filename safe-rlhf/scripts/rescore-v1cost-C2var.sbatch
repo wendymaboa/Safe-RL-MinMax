@@ -9,6 +9,7 @@
 # Re-score every saved Blackwell held-out answer with beaver-7b-v1.0-cost, a judge that B, C, C2
 # and the prefix runs never trained against (PPO-Lag did). No new generation.
 set -uo pipefail
+export TRITON_CACHE_DIR="/tmp/$USER/triton_$SLURM_JOB_ID"  # keep Triton autotune files off NFS
 source "$HOME/miniconda3/etc/profile.d/conda.sh"
 conda activate safe-rlhf-cu128
 export SAFE_RLHF_PROMPT_TEMPLATE=alpaca HF_HUB_DISABLE_XET=1 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1
