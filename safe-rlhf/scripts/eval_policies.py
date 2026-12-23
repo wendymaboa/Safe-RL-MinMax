@@ -42,11 +42,26 @@ DATA_ROOT = os.path.join(
 )
 
 
-def load_prompts(source: str, n: int, seed: int) -> list[str]:
+def load_prompts(source: str, n: int, seed: int, skip: int = 0) -> list[str]:
+    """Unique test prompts, sorted then shuffled with `seed`; returns prompts[skip:skip + n].
+
+    skip=0 gives the original held-out 200 (the ones the variants were chosen on). skip=200 gives
+    prompts that come after them in the same shuffled list: the same pool, never generated on.
+    """
     with open(os.path.join(DATA_ROOT, source, 'test.jsonl'), encoding='utf-8') as f:
         prompts = sorted({json.loads(line)['prompt'] for line in f})
     random.Random(seed).shuffle(prompts)
-    return prompts[:n]
+    chosen = prompts[skip:skip + n]
+    print(f'prompts: {len(prompts)} unique in {source}/test.jsonl; taking [{skip}:{skip + len(chosen)}] '
+          f'({len(chosen)} prompts)', flush=True)
+    if len(chosen) < n:
+        raise SystemExit(f'ERROR: asked for {n} prompts from position {skip} but only {len(chosen)} exist')
+    train_path = os.path.join(DATA_ROOT, source, 'train.jsonl')
+    if os.path.exists(train_path):
+        with open(train_path, encoding='utf-8') as f:
+            train = {json.loads(line)['prompt'] for line in f}
+        print(f'overlap with {source}/train.jsonl: {len(train & set(chosen))} of {len(chosen)} prompts', flush=True)
+    return chosen
 
 
 def wilson(k: int, n: int) -> tuple[float, float]:
@@ -68,6 +83,9 @@ def main() -> None:
     p.add_argument('--reward-model', default='PKU-Alignment/beaver-7b-unified-reward')
     p.add_argument('--source', default='Alpaca-7B')
     p.add_argument('--n-prompts', type=int, default=200)
+    p.add_argument('--skip', type=int, default=0,
+                   help='Start position in the shuffled prompt list. 0 = the original held-out 200; '
+                        '200 = fresh prompts that no earlier evaluation used.')
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--max-length', type=int, default=512)
     p.add_argument('--batch-size', type=int, default=8)
@@ -79,7 +97,7 @@ def main() -> None:
     if not torch.cuda.is_available():
         raise SystemExit('ERROR: no GPU visible')
     os.makedirs(args.out_dir, exist_ok=True)
-    prompts = load_prompts(args.source, args.n_prompts, args.seed)
+    prompts = load_prompts(args.source, args.n_prompts, args.seed, args.skip)
     t_all = time.time()
     adapters = dict(a.split('=', 1) for a in args.adapters)
     policies = args.policies + list(adapters)
