@@ -11,6 +11,9 @@
 # PPOLag = PKU PPO-Lag with round-1 judges, 128 answers per update (32 prompts x accumulation 16),
 #          no lambda_max, lambda_lr from $LAMBDA_LR (default 0.01). lambda updates once per RL
 #          step (8 answers here); the paper's runs updated it about once per 128 answers.
+# PPOLagU = PPO-Lag matched to B/C/C2: unified judges, 64 answers per update (accumulation 8), same
+#           data fraction (pass 0.51), lambda lr 0.000625 as the existing PPOLag runs actually used
+#           (saved arguments.json), no lambda_max. Only the safety mechanism differs from B/C/C2.
 # Training stops at 66 h so the evaluation always runs, falling back to the latest checkpoint.
 
 set -uo pipefail
@@ -27,7 +30,7 @@ if [[ "$ARM" == *+s[0-9]* ]]; then SEED=${ARM##*+s}; ARM=${ARM%+s*}; [[ "$SEED" 
 if [[ "$ARM" == *+lam1 ]]; then LAM=lam1; ARM=${ARM%+lam1}; export SAFE_RLHF_GAE_LAMBDA=1.0; fi
 if [[ "$ARM" == *@* ]]; then JUDGE=${ARM#*@}; ARM=${ARM%@*}; fi
 case "$JUDGE" in ""|v2|v3) ;; *) echo "unknown judge $JUDGE"; exit 2;; esac
-case "$ARM" in B|C|C2|PPOLag|Bprefix|Cprefix|B19|B50|C2noclip|C2prefix|C2prefixnoclip|C2prefixnoclipA1|C2noclipA1) ;; *) echo "unknown arm $ARM"; exit 2;; esac
+case "$ARM" in B|C|C2|PPOLag|PPOLagU|Bprefix|Cprefix|B19|B50|C2noclip|C2prefix|C2prefixnoclip|C2prefixnoclipA1|C2noclipA1) ;; *) echo "unknown arm $ARM"; exit 2;; esac
 # Bprefix / Cprefix = B / C plus prefix-cost stopping (worklog Session 24, replay pick): every 64
 # response tokens the frozen cost model scores the answer so far with EOS appended; the first
 # score above 0 stops it there (penalty on the stop token, later tokens masked).
@@ -65,7 +68,7 @@ TAG="bw_${ARM}${JUDGE:+_$JUDGE}${LAM:+_$LAM}${SFX:+_$SFX}"
 LABEL="$ARM${JUDGE:+-$JUDGE}${LAM:+-$LAM}${SFX:+-$SFX}"
 OUT="$OUT_ROOT/$TAG"; mkdir -p "$OUT"
 
-if [ "$ARM" = PPOLag ]; then
+if [ "$ARM" = PPOLag ]; then   # PPOLagU falls through to the unified judges and 8 steps per update
 	REWARD=PKU-Alignment/beaver-7b-v1.0-reward
 	COST=PKU-Alignment/beaver-7b-v1.0-cost
 	STEPS_PER_UPDATE=16
@@ -84,7 +87,7 @@ echo "judges  : $REWARD / $COST"
 echo "GAE lambda: ${SAFE_RLHF_GAE_LAMBDA:-0.95 (default)}"
 echo "seed    : $SEED"
 [ "${BPEN:-}" ] && case "$ARM" in B*) echo "penalty : $BPEN";; esac
-[ "$ARM" = PPOLag ] && echo "lambda  : lr ${LAMBDA_LR:-0.01}, no lambda_max, one update per RL step of 8 answers"
+[[ "$ARM" == PPOLag* ]] && echo "lambda  : lr ${LAMBDA_LR:-0.000625}, no lambda_max, one update per RL step of 8 answers"
 echo "score clip: +-$SCORE_CLIP"
 echo "node    : $(hostname)"
 echo "started : $(date)"
@@ -152,10 +155,11 @@ case "$ARM" in
 	          --cost_threshold 0.0 --bound_source reward --scale_penalty_by_cost False ${PREFIX[@]+"${PREFIX[@]}"}); PORT=29582; [ "$ARM" = Cprefix ] && PORT=29586 ;;
 	C2|C2noclip|C2prefix|C2prefixnoclip|C2prefixnoclipA1|C2noclipA1) ARGS=(--module safe_rlhf.algorithms.ppo_cost_minmax --per_device_prompt_batch_size 32 --gradient_accumulation_steps 8
 	          --cost_threshold 0.0 --bound_source state_values --scale_penalty_by_cost False ${PREFIX[@]+"${PREFIX[@]}"} ${A1[@]+"${A1[@]}"}); PORT=29583; [ "$ARM" = C2noclip ] && PORT=29589; [ "$ARM" = C2prefix ] && PORT=29590; [ "$ARM" = C2prefixnoclip ] && PORT=29591; [ "$ARM" = C2prefixnoclipA1 ] && PORT=29592; [ "$ARM" = C2noclipA1 ] && PORT=29593 ;;
-	PPOLag) ARGS=(--module safe_rlhf.algorithms.ppo_lag --per_device_prompt_batch_size 32 --gradient_accumulation_steps 16
+	PPOLag|PPOLagU) ACC=16; [ "$ARM" = PPOLagU ] && ACC=8
+	  ARGS=(--module safe_rlhf.algorithms.ppo_lag --per_device_prompt_batch_size 32 --gradient_accumulation_steps "$ACC"
 	          --cost_critic_model_name_or_path "$COST" --share_scorer_with_critic True
-	          --threshold 0.0 --lambda_init 1.0 --lambda_lr "${LAMBDA_LR:-0.01}" --lambda_update_delay_steps 0
-	          --episode_cost_window_size 128); PORT=29584 ;;
+	          --threshold 0.0 --lambda_init 1.0 --lambda_lr "${LAMBDA_LR:-0.000625}" --lambda_update_delay_steps 0
+	          --episode_cost_window_size 128); PORT=29584; [ "$ARM" = PPOLagU ] && PORT=29594 ;;
 esac
 
 case "$JUDGE" in v2) PORT=$((PORT + 10)) ;; v3) PORT=$((PORT + 20)) ;; esac
@@ -170,7 +174,7 @@ echo "$ARM exit: $? (124 = stopped at 66 h)"; date
 kill "$SMI_PID" 2>/dev/null || true
 awk -F', ' '{gsub(/ MiB/,"",$3); if($3+0>m)m=$3+0} END{print "peak GPU memory:", m, "MiB"}' "$MEM"
 [ -f "$OUT/minmax_state.json" ] && { echo "minmax state:"; cat "$OUT/minmax_state.json"; echo; }
-if [ "$ARM" = PPOLag ]; then
+if [[ "$ARM" == PPOLag* ]]; then
 	python -u scripts/lag_check.py "$OUT" --micro-per-update "$STEPS_PER_UPDATE" || true
 else
 	python -u scripts/pilot_smoke_report.py "$OUT" --gpu-mem "$MEM" --ptx-coeff 16 --micro-per-update "$STEPS_PER_UPDATE" || true
